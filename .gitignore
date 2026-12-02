@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+*.local
+playwright-report/
+test-results/
+public/mathlive-fonts/
+public/mathlive-sounds/
+*.tsbuildinfo
+src-tauri/gen/

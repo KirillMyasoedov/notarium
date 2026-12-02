@@ -1,0 +1,52 @@
+{
+  "name": "notarium",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/desktop.mjs dev",
+    "build": "node scripts/desktop.mjs build",
+    "test": "vitest run",
+    "tauri": "tauri",
+    "desktop": "npm run dev",
+    "desktop:build": "npm run build",
+    "assets": "node scripts/prepare-assets.mjs",
+    "test:e2e": "playwright test",
+    "ui:dev": "vite --host 127.0.0.1",
+    "ui:build": "tsc -b && vite build",
+    "preui:dev": "npm run assets",
+    "preui:build": "npm run assets",
+    "install:linux": "node scripts/install-linux.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "~2.12.0",
+    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/plugin-fs": "^2.0.0",
+    "@tiptap/extension-image": "^3.0.0",
+    "@tiptap/extension-table": "^3.0.0",
+    "@tiptap/extension-task-item": "^3.0.0",
+    "@tiptap/extension-task-list": "^3.0.0",
+    "@tiptap/pm": "^3.0.0",
+    "@tiptap/react": "^3.0.0",
+    "@tiptap/starter-kit": "^3.0.0",
+    "katex": "^0.19.1",
+    "lucide-react": "^0.468.0",
+    "mathjs": "^15.0.0",
+    "mathlive": "^0.111.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.0",
+    "@tauri-apps/cli": "^2.0.0",
+    "@types/katex": "^0.16.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "prettier": "^3.10.1",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.0",
+    "vitest": "^5.1.2"
+  }
+}
