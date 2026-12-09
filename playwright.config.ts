@@ -12,9 +12,11 @@ export default defineConfig({
     },
   },
   webServer: {
-    command: "npm run ui:dev",
+    command:
+      "npm run ui:build && node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 1420 --strictPort",
+    timeout: 120000,
     url: "http://127.0.0.1:1420",
-    reuseExistingServer: true,
+    reuseExistingServer: false,
   },
   reporter: "list",
 });

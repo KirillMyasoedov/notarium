@@ -1,27 +1,14 @@
-import { openWorkspaceFile } from "./core/storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Search,
   Plus,
-  Folder,
-  ChevronDown,
-  ChevronRight,
   FileText,
   Settings2,
   PanelLeftClose,
   PanelLeftOpen,
   X,
   MoreHorizontal,
-  ArrowUp,
-  ArrowDown,
-  Trash2,
-  Type,
-  Sigma,
-  Pencil,
-  ChartSpline,
-  Undo2,
-  Redo2,
   Download,
   Upload,
   Check,
@@ -29,129 +16,108 @@ import {
   Maximize2,
   Link2,
   Keyboard,
-  CircleHelp,
+  FolderOpen,
   FolderPlus,
-  Copy,
+  Move,
+  MapPin,
+  Undo2,
+  Redo2,
+  ArrowLeft,
 } from "lucide-react";
 import {
-  blockText,
-  newBlock,
+  documentText,
+  emptyWorkspace,
   newNote,
   uid,
   validateWorkspace,
-  type Block,
-  type Note,
+  treeNodes,
+  moveNode,
+  removeNode,
+  descendants,
+  uniqueTitle,
   type Workspace,
+  type Note,
 } from "./core/model";
 import {
-  exportWorkspace,
-  loadWorkspace,
+  loadAppState,
   persistWorkspace,
+  openProject,
+  createProject,
+  moveProject,
+  revealProject,
+  exportWorkspace,
+  openWorkspaceFile,
+  savePreferences,
 } from "./core/storage";
-import TextBlock from "./components/TextBlock";
-import MathBlock from "./components/MathBlock";
-import DrawingBlock from "./components/DrawingBlock";
-import PlotBlock from "./components/PlotBlock";
+import {
+  normalizePreferences,
+  clampZoom,
+  keyChord,
+  actionLabels,
+  defaultShortcuts,
+  type Preferences,
+  type Action,
+} from "./core/preferences";
+import DocumentEditor, { type EditorHandle } from "./components/DocumentEditor";
+import ProjectTree from "./components/ProjectTree";
 
-type Dialog = "commands" | "help" | "settings" | "link" | null;
-const blockTypes = [
-  {
-    type: "text",
-    Icon: Type,
-    label: "Текст",
-    key: "1",
-    description: "Мысли, списки и определения",
-  },
-  {
-    type: "math",
-    Icon: Sigma,
-    label: "Формула",
-    key: "2",
-    description: "Естественный математический ввод",
-  },
-  {
-    type: "drawing",
-    Icon: Pencil,
-    label: "Рисунок",
-    key: "3",
-    description: "Схемы, фигуры и наброски",
-  },
-  {
-    type: "plot",
-    Icon: ChartSpline,
-    label: "График",
-    key: "4",
-    description: "Функции в системе координат",
-  },
-] as const;
+type Dialog =
+  | { kind: "createProject" }
+  | { kind: "rename" | "move" | "delete"; id: string }
+  | { kind: "commands" | "link" }
+  | null;
 export default function App() {
-  const [workspace, setWorkspace] = useState<Workspace | null>(null),
-    [fatal, setFatal] = useState(""),
-    [status, setStatus] = useState("Загрузка…"),
-    [error, setError] = useState("");
+  const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace()),
+    [path, setPath] = useState<string | null>(null),
+    [loaded, setLoaded] = useState(false),
+    [preferences, setPreferences] = useState<Preferences>(
+      normalizePreferences(null),
+    ),
+    [status, setStatus] = useState(""),
+    [error, setError] = useState(""),
+    [saveError, setSaveError] = useState(""),
+    [busy, setBusy] = useState(false);
   const [query, setQuery] = useState(""),
     [sidebar, setSidebar] = useState(true),
-    [collapsed, setCollapsed] = useState<string[]>([]),
-    [dialog, setDialog] = useState<Dialog>(null),
-    [menu, setMenu] = useState(false),
     [focus, setFocus] = useState(false),
-    [zoom, setZoom] = useState(100),
+    [projectMenu, setProjectMenu] = useState(false),
+    [documentMenu, setDocumentMenu] = useState(false),
+    [settings, setSettings] = useState(false),
+    [capture, setCapture] = useState<Action | null>(null),
+    [dialog, setDialog] = useState<Dialog>(null),
+    [field, setField] = useState(""),
+    [destination, setDestination] = useState(""),
     [commandQuery, setCommandQuery] = useState(""),
     [toast, setToast] = useState("");
-  const [historyTick, setHistoryTick] = useState(0);
-  const current = useRef<Workspace | null>(null),
+  const [, refreshHistory] = useState(0),
+    current = useRef(workspace),
+    root = useRef(path),
+    prefs = useRef(preferences),
+    editor = useRef<EditorHandle>(null),
+    search = useRef<HTMLInputElement>(null),
+    scroll = useRef<HTMLDivElement>(null),
+    main = useRef<HTMLElement>(null),
+    projectMenuRef = useRef<HTMLDivElement>(null),
     history = useRef<{ past: Workspace[]; future: Workspace[]; time: number }>({
       past: [],
       future: [],
       time: 0,
     }),
-    search = useRef<HTMLInputElement>(null),
-    saveGeneration = useRef(0);
-  const notify = useCallback((text: string) => {
-    setToast(text);
-  }, []);
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(""), 3500);
-    return () => clearTimeout(t);
-  }, [toast]);
-  useEffect(() => {
-    let mounted = true;
-    loadWorkspace()
-      .then((w) => {
-        if (mounted) {
-          current.current = w;
-          setWorkspace(w);
-        }
-      })
-      .catch((e) => {
-        if (mounted) setFatal(String(e));
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (!workspace) return;
-    const generation = ++saveGeneration.current;
-    setStatus("Сохранение…");
-    persistWorkspace(workspace)
-      .then(() => {
-        if (generation === saveGeneration.current) {
-          setStatus("Все изменения сохранены");
-          setError("");
-        }
-      })
-      .catch((e) => {
-        setStatus("Не сохранено");
-        setError("Ошибка сохранения: " + String(e));
-      });
-  }, [workspace]);
+    generation = useRef(0);
+  const notify = (s: string) => setToast(s);
+  const setSession = (w: Workspace, p: string | null) => {
+    current.current = w;
+    root.current = p;
+    setWorkspace(w);
+    setPath(p);
+    history.current = { past: [], future: [], time: 0 };
+    setError("");
+    setSaveError("");
+  };
   const commit = useCallback(
     (fn: (w: Workspace) => Workspace, remember = true, group = false) => {
-      const old = current.current;
-      if (!old) return;
-      const next = fn(old);
+      const old = current.current,
+        next = fn(old);
       if (next === old) return;
       if (remember) {
         const now = Date.now();
@@ -160,26 +126,13 @@ export default function App() {
         history.current.past = history.current.past.slice(-100);
         history.current.future = [];
         history.current.time = group ? now : 0;
-        setHistoryTick((t) => t + 1);
+        refreshHistory((t) => t + 1);
       }
       current.current = next;
       setWorkspace(next);
     },
     [],
   );
-  const undo = useCallback((redo = false) => {
-    const h = history.current;
-    const from = redo ? h.future : h.past,
-      to = redo ? h.past : h.future;
-    const w = from.pop();
-    if (w && current.current) {
-      to.push(current.current);
-      current.current = w;
-      setWorkspace(w);
-      h.time = 0;
-      setHistoryTick((t) => t + 1);
-    }
-  }, []);
   const editNote = useCallback(
     (fn: (n: Note) => Note, group = false) =>
       commit(
@@ -211,217 +164,498 @@ export default function App() {
       ),
     [commit],
   );
-  const addNote = useCallback(() => {
-    const n = newNote();
-    commit((w) => ({
-      ...w,
-      notes: [...w.notes, n],
-      activeId: n.id,
-      tabs: [...w.tabs, n.id],
-    }));
-    setTimeout(() => {
-      const title = document.querySelector<HTMLInputElement>(".note-title");
-      title?.focus();
-      title?.select();
-    }, 50);
-  }, [commit]);
-  const addBlock = useCallback(
-    (type: Block["type"], after?: string) => {
-      const b = newBlock(type);
-      editNote((n) => {
-        const blocks = [...n.blocks];
-        const i = after
-          ? blocks.findIndex((x) => x.id === after) + 1
-          : blocks.length;
-        blocks.splice(i, 0, b);
-        return { ...n, blocks };
-      });
-      setDialog(null);
-      setTimeout(() => {
-        document
-          .getElementById("block-" + b.id)
-          ?.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 80);
+  const addNode = useCallback(
+    (kind: "note" | "folder", parentId: string | null) => {
+      if (!root.current) return;
+      const title = uniqueTitle(current.current, parentId);
+      if (kind === "note") {
+        const n = { ...newNote(parentId), title };
+        commit((w) => ({
+          ...w,
+          notes: [...w.notes, n],
+          activeId: n.id,
+          tabs: [...w.tabs, n.id],
+        }));
+        setTimeout(() => editor.current?.focus(), 50);
+      } else
+        commit((w) => ({
+          ...w,
+          folders: [...w.folders, { id: uid(), title, parentId }],
+        }));
     },
-    [editNote],
+    [commit],
   );
+  const saveNow = useCallback(async () => {
+    if (root.current) await persistWorkspace(current.current, root.current);
+  }, []);
+  useEffect(() => {
+    let mounted = true;
+    loadAppState()
+      .then((s) => {
+        if (!mounted) return;
+        setSession(s.workspace ?? emptyWorkspace(), s.path);
+        const p = normalizePreferences(s.preferences ?? null);
+        prefs.current = p;
+        setPreferences(p);
+        if (s.error) setError(s.error);
+        setLoaded(true);
+      })
+      .catch((e) => {
+        if (mounted) {
+          setError(String(e));
+          setLoaded(true);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!loaded || !path) return;
+    const gen = ++generation.current;
+    setStatus("Сохранение…");
+    const t = setTimeout(() => {
+      persistWorkspace(workspace, path)
+        .then(() => {
+          if (gen === generation.current) {
+            setStatus("Сохранено");
+            setSaveError("");
+          }
+        })
+        .catch((e) => {
+          if (gen === generation.current) {
+            setStatus("Не сохранено");
+            setSaveError(String(e));
+          }
+        });
+    }, 200);
+    return () => clearTimeout(t);
+  }, [workspace, path, loaded]);
+  useEffect(() => {
+    prefs.current = preferences;
+    if (!loaded) return;
+    const t = setTimeout(() => {
+      savePreferences(preferences).catch((e) => setError(String(e)));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [preferences, loaded]);
+  useEffect(() => {
+    let disposed = false,
+      unlisten: (() => void) | undefined;
+    let closing = false;
+    import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        return win.onCloseRequested(async (e) => {
+          e.preventDefault();
+          if (closing) return;
+          closing = true;
+          try {
+            await saveNow();
+            await savePreferences(prefs.current);
+            await win.destroy();
+          } catch (e) {
+            closing = false;
+            setError(
+              "Закрытие отменено: не удалось сохранить изменения. " + String(e),
+            );
+          }
+        });
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [saveNow]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+  useEffect(() => {
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const before = prefs.current.zoom,
+        next = clampZoom(before * Math.exp(-e.deltaY * 0.0015));
+      if (before === next) return;
+      const sc = scroll.current,
+        rect = sc?.getBoundingClientRect(),
+        anchorY = rect ? e.clientY - rect.top : 0,
+        top = sc?.scrollTop ?? 0;
+      setPreferences((p) => ({ ...p, zoom: next }));
+      requestAnimationFrame(() => {
+        if (sc) sc.scrollTop = ((top + anchorY) * next) / before - anchorY;
+      });
+    };
+    const el = main.current;
+    el?.addEventListener("wheel", wheel, { passive: false });
+    return () => el?.removeEventListener("wheel", wheel);
+  }, [loaded, settings]);
+  useEffect(() => {
+    const click = (e: PointerEvent) => {
+      if (!projectMenuRef.current?.contains(e.target as Node))
+        setProjectMenu(false);
+    };
+    window.addEventListener("pointerdown", click);
+    return () => window.removeEventListener("pointerdown", click);
+  }, []);
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      if (e.key.toLowerCase() === "k") {
+      if (capture) {
         e.preventDefault();
-        setCommandQuery("");
-        setDialog((d) => (d === "commands" ? null : "commands"));
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          setCapture(null);
+          return;
+        }
+        const chord = keyChord(e);
+        if (!chord || (!e.ctrlKey && !e.altKey && !e.metaKey)) return;
+        const conflict = Object.entries(preferences.shortcuts).find(
+          ([a, s]) => a !== capture && s === chord,
+        );
+        if (conflict) {
+          setError(
+            "Сочетание уже назначено: " + actionLabels[conflict[0] as Action],
+          );
+          return;
+        }
+        setPreferences((p) => ({
+          ...p,
+          shortcuts: { ...p.shortcuts, [capture]: chord },
+        }));
+        setCapture(null);
+        return;
       }
-      if (e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        addNote();
-      }
-      if (e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        notify("Автосохранение включено");
-      }
-      if (e.shiftKey && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        setSidebar(true);
-        search.current?.focus();
-      }
-      if (e.altKey && ["1", "2", "3", "4"].includes(e.key)) {
-        e.preventDefault();
-        addBlock(blockTypes[+e.key - 1].type);
-      }
-      const target = e.target as HTMLElement;
-      const typing =
-        target.isContentEditable ||
-        ["INPUT", "TEXTAREA", "MATH-FIELD"].includes(target.tagName);
-      if (e.key.toLowerCase() === "z" && (!typing || e.altKey)) {
-        e.preventDefault();
-        undo(e.shiftKey);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [addNote, addBlock, undo, notify]);
-  useEffect(() => {
-    const close = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setDialog(null);
-        setMenu(false);
+        setProjectMenu(false);
+        setDocumentMenu(false);
+        return;
+      }
+      if (settings || (dialog && dialog.kind !== "commands")) return;
+      const chord = keyChord(e),
+        action = (
+          Object.entries(preferences.shortcuts) as [Action, string][]
+        ).find(([, s]) => s === chord)?.[0];
+      if (!action) return;
+      e.preventDefault();
+      switch (action) {
+        case "newNote":
+          addNode("note", null);
+          break;
+        case "commands":
+          setCommandQuery("");
+          setDialog((d) =>
+            d?.kind === "commands" ? null : { kind: "commands" },
+          );
+          break;
+        case "search":
+          setSidebar(true);
+          requestAnimationFrame(() => search.current?.focus());
+          break;
+        default:
+          if (root.current) editor.current?.insertObject(action);
       }
     };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, []);
-  void historyTick;
-  if (fatal)
-    return (
-      <div className="loading">
-        <BookOpen size={40} />
-        <h1>Не удалось открыть записи</h1>
-        <p>{fatal}</p>
-        <p>
-          Файлы не изменены. Восстановите резервную копию перед повторным
-          запуском.
-        </p>
-      </div>
-    );
-  if (!workspace)
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [capture, preferences, settings, dialog, addNode]);
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const openExisting = () =>
+    void run(async () => {
+      await saveNow();
+      const s = await openProject();
+      if (s?.workspace) setSession(s.workspace, s.path);
+      setProjectMenu(false);
+    });
+  const createNew = () => {
+    setField(path ? "Новый проект" : workspace.name || "Мои конспекты");
+    setProjectMenu(false);
+    setDialog({ kind: "createProject" });
+  };
+  const createSubmit = () =>
+    void run(async () => {
+      await saveNow();
+      const w = path
+        ? emptyWorkspace(field)
+        : { ...current.current, name: field };
+      const s = await createProject(field.trim(), w);
+      if (s?.workspace) {
+        setSession(s.workspace, s.path);
+        setDialog(null);
+      }
+    });
+  const moveRoot = () =>
+    void run(async () => {
+      await saveNow();
+      const p = await moveProject();
+      if (p) {
+        root.current = p.path;
+        setPath(p.path);
+        notify("Проект перемещён");
+        if (p.warning) setError(p.warning);
+      }
+      setProjectMenu(false);
+    });
+  const undo = (redo = false) => {
+    const h = history.current,
+      from = redo ? h.future : h.past,
+      to = redo ? h.past : h.future,
+      w = from.pop();
+    if (w) {
+      to.push(current.current);
+      current.current = w;
+      setWorkspace(w);
+      h.time = 0;
+      refreshHistory((t) => t + 1);
+    }
+  };
+  const move = (id: string, parentId: string | null) => {
+    try {
+      commit((w) => moveNode(w, id, parentId));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const nodeAction = (action: "rename" | "move" | "delete", id: string) => {
+    const n = treeNodes(current.current).find((n) => n.id === id);
+    if (!n) return;
+    setField(n.title);
+    setDestination(n.parentId ?? "");
+    setDialog({ kind: action, id });
+  };
+  const renameSubmit = () => {
+    if (!dialog || dialog.kind !== "rename") return;
+    const id = dialog.id,
+      n = treeNodes(workspace).find((n) => n.id === id)!;
+    const title = field.trim();
+    if (!title) {
+      setError("Введите имя");
+      return;
+    }
+    if (
+      /[<>:"/\\|?*\x00-\x1f]/.test(title) ||
+      title === "." ||
+      title === ".." ||
+      title.toLowerCase() === ".notarium"
+    ) {
+      setError("Имя содержит недопустимые символы");
+      return;
+    }
+    if (
+      treeNodes(workspace).some(
+        (x) =>
+          x.id !== id &&
+          x.parentId === n.parentId &&
+          x.title.toLocaleLowerCase() === title.toLocaleLowerCase(),
+      )
+    ) {
+      setError("В этой папке уже есть объект с таким именем");
+      return;
+    }
+    commit((w) => ({
+      ...w,
+      folders: w.folders.map((n) => (n.id === id ? { ...n, title } : n)),
+      notes: w.notes.map((n) => (n.id === id ? { ...n, title } : n)),
+    }));
+    setDialog(null);
+  };
+  const note = workspace.notes.find((n) => n.id === workspace.activeId),
+    nodes = treeNodes(workspace),
+    modalNode =
+      dialog && "id" in dialog
+        ? nodes.find((n) => n.id === dialog.id)
+        : undefined;
+  const breadcrumb = (id: string | null): string => {
+    const names: string[] = [];
+    let n = nodes.find((n) => n.id === id);
+    while (n) {
+      names.unshift(n.title);
+      n = nodes.find((x) => x.id === n!.parentId);
+    }
+    return names.join(" / ");
+  };
+  const backlinks = note
+    ? workspace.notes.filter(
+        (n) =>
+          n.id !== note.id &&
+          JSON.stringify(n.content).includes("notarium:" + note.id),
+      )
+    : [];
+  if (!loaded)
     return (
       <div className="loading">
         <BookOpen size={40} />
         <p>Открываем Notarium…</p>
       </div>
     );
-  const note = workspace.notes.find((n) => n.id === workspace.activeId);
-  const filtered = workspace.notes.filter((n) =>
-    (
-      n.title +
-      " " +
-      n.tags.map((t) => "#" + t).join(" ") +
-      " " +
-      n.blocks.map(blockText).join(" ")
-    )
-      .toLocaleLowerCase()
-      .includes(query.toLocaleLowerCase()),
-  );
-  const folders = [
-    ...new Set([...workspace.folders, ...workspace.notes.map((n) => n.folder)]),
-  ];
-  const count =
-    note?.blocks
-      .filter((b) => b.type === "text")
-      .map(blockText)
-      .join(" ")
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean).length ?? 0;
-  const backlinks = note
-    ? workspace.notes.filter(
-        (n) =>
-          n.id !== note.id &&
-          n.blocks.some(
-            (b) => b.type === "text" && b.html.includes("notarium:" + note.id),
-          ),
-      )
-    : [];
-  const updateBlock = (b: Block) =>
-    editNote(
-      (n) => ({ ...n, blocks: n.blocks.map((x) => (x.id === b.id ? b : x)) }),
-      true,
+  if (settings)
+    return (
+      <div className="settings-page">
+        <header>
+          <button
+            onClick={() => {
+              setSettings(false);
+              setCapture(null);
+              setError("");
+            }}
+          >
+            <ArrowLeft size={17} />К документу
+          </button>
+          <h1>Настройки</h1>
+        </header>
+        <main>
+          <h2>Горячие клавиши</h2>
+          <p>
+            Нажмите на сочетание и введите новое. Используйте Ctrl (⌘ на macOS)
+            или Alt. Escape отменяет назначение.
+          </p>
+          {(Object.keys(actionLabels) as Action[]).map((a) => (
+            <div className="shortcut-setting" key={a}>
+              <span>{actionLabels[a]}</span>
+              <button
+                className={capture === a ? "recording" : ""}
+                onClick={() => setCapture(a)}
+              >
+                {capture === a
+                  ? "Нажмите сочетание…"
+                  : preferences.shortcuts[a]}
+              </button>
+            </div>
+          ))}
+          <button
+            className="secondary"
+            onClick={() => {
+              setPreferences((p) => ({
+                ...p,
+                shortcuts: { ...defaultShortcuts },
+              }));
+              setCapture(null);
+            }}
+          >
+            Восстановить сочетания
+          </button>
+          <h2>Масштаб документа</h2>
+          <label className="settings-zoom">
+            <input
+              type="range"
+              min="25"
+              max="250"
+              step="1"
+              aria-label="Масштаб в настройках"
+              value={preferences.zoom}
+              onChange={(e) =>
+                setPreferences((p) => ({ ...p, zoom: +e.target.value }))
+              }
+            />
+            {preferences.zoom}%
+          </label>
+          <p>Масштаб можно менять ползунком или Ctrl + колёсико мыши.</p>
+          <h2>Папка проекта</h2>
+          <p className="settings-project-path">
+            {path ?? "Папка ещё не выбрана"}
+          </p>
+          {path && (
+            <button
+              className="secondary"
+              onClick={() => void run(revealProject)}
+            >
+              <FolderOpen size={16} />
+              Показать в файловом менеджере
+            </button>
+          )}
+          <h2>Сохранение и перенос</h2>
+          <p>
+            Записи хранятся отдельными файлами .notarium.json. Структура папок
+            повторяет библиотеку. Служебные данные и резервная копия находятся в
+            .notarium. Чтобы перенести проект на другой компьютер, скопируйте
+            всю корневую папку и откройте её в Notarium.
+          </p>
+          {error && <p className="error">{error}</p>}
+        </main>
+      </div>
     );
-  const closeTab = (id: string) =>
-    commit((w) => {
-      const tabs = w.tabs.filter((t) => t !== id);
-      return {
-        ...w,
-        tabs,
-        activeId:
-          w.activeId === id ? (tabs[tabs.length - 1] ?? "") : w.activeId,
-      };
-    }, false);
-  const moveBlock = (id: string, delta: number) =>
-    editNote((n) => {
-      const blocks = [...n.blocks],
-        i = blocks.findIndex((b) => b.id === id);
-      if (i + delta < 0 || i + delta >= blocks.length) return n;
-      [blocks[i], blocks[i + delta]] = [blocks[i + delta], blocks[i]];
-      return { ...n, blocks };
-    });
-  const safeExport = () =>
-    exportWorkspace(workspace).catch((e) => setError(String(e)));
-  const openWorkspace = async () => {
-    try {
-      const w = await openWorkspaceFile();
-      if (w) {
-        commit(() => w);
-        notify(
-          "Рабочее пространство открыто. Предыдущее доступно через отмену.",
-        );
-      }
-    } catch (e) {
-      setError("Не удалось импортировать: " + String(e));
-    }
-  };
-  const deleteNote = () => {
-    if (!note || !confirm(`Удалить «${note.title}»? Действие можно отменить.`))
-      return;
-    commit((w) => {
-      const notes = w.notes.filter((n) => n.id !== note.id),
-        tabs = w.tabs.filter((id) => id !== note.id);
-      return { ...w, notes, tabs, activeId: tabs[0] ?? "" };
-    });
-    setMenu(false);
-  };
   return (
     <div className={"app " + (focus ? "focus-mode" : "")}>
       {sidebar && !focus && (
         <aside className="sidebar">
           <div className="brand">
             <div className="brand-mark">
-              <BookOpen size={22} strokeWidth={1.8} />
+              <BookOpen size={22} />
             </div>
             <span>
               notarium<span className="brand-dot">.</span>
             </span>
             <button
               className="icon-button collapse-button"
-              title="Скрыть панель"
+              aria-label="Скрыть панель"
               onClick={() => setSidebar(false)}
             >
               <PanelLeftClose size={16} />
             </button>
           </div>
-          <button
-            className="workspace-switch"
-            onClick={() => setDialog("settings")}
-          >
-            <span className="workspace-avatar">{workspace.name[0] ?? "N"}</span>
-            <span>
-              {workspace.name}
-              <small>Локальное пространство</small>
-            </span>
-            <ChevronDown size={14} />
-          </button>
+          <div className="project-switch-container" ref={projectMenuRef}>
+            <button
+              className="workspace-switch"
+              aria-label="Меню проекта"
+              onClick={() => setProjectMenu((v) => !v)}
+            >
+              <span className="workspace-avatar">
+                {workspace.name[0] ?? "N"}
+              </span>
+              <span>
+                {workspace.name}
+                <small>
+                  {path ? "Локальный проект" : "Выбрать папку проекта"}
+                </small>
+              </span>
+              <MoreHorizontal size={16} />
+            </button>
+            {projectMenu && (
+              <div className="project-dropdown">
+                <button onClick={createNew} disabled={busy}>
+                  <FolderPlus size={16} />
+                  Создать проект…
+                </button>
+                <button onClick={openExisting} disabled={busy}>
+                  <FolderOpen size={16} />
+                  Открыть проект…
+                </button>
+                {path && (
+                  <>
+                    <button onClick={moveRoot} disabled={busy}>
+                      <Move size={16} />
+                      Переместить проект…
+                    </button>
+                    <button onClick={() => void run(revealProject)}>
+                      <MapPin size={16} />
+                      Показать папку проекта
+                    </button>
+                  </>
+                )}
+                <div className="project-location" title={path ?? ""}>
+                  {path ?? "Папка на диске ещё не выбрана"}
+                </div>
+              </div>
+            )}
+          </div>
           <div className="search-box">
             <Search size={16} />
             <input
@@ -431,102 +665,42 @@ export default function App() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-            <kbd>⌕</kbd>
           </div>
-          <button className="new-note" onClick={addNote}>
-            <Plus size={17} />
-            Новая запись<kbd>Ctrl N</kbd>
-          </button>
-          <div className="sidebar-heading">
-            <span>{query ? "РЕЗУЛЬТАТЫ ПОИСКА" : "БИБЛИОТЕКА"}</span>
-            <button
-              title="Создать папку"
-              onClick={() => {
-                const name = prompt("Название папки");
-                if (name?.trim())
-                  commit((w) => ({
-                    ...w,
-                    folders: [...new Set([...w.folders, name.trim()])],
-                  }));
-              }}
-            >
-              <FolderPlus size={15} />
-            </button>
-          </div>
-          <nav className="note-tree">
-            {folders.map((folder) => {
-              const notes = filtered.filter((n) => n.folder === folder);
-              if (query && !notes.length) return null;
-              return (
-                <div key={folder} className="folder-group">
-                  {folder && (
-                    <button
-                      className="folder-row"
-                      onClick={() =>
-                        setCollapsed((a) =>
-                          a.includes(folder)
-                            ? a.filter((x) => x !== folder)
-                            : [...a, folder],
-                        )
-                      }
-                    >
-                      {collapsed.includes(folder) ? (
-                        <ChevronRight size={13} />
-                      ) : (
-                        <ChevronDown size={13} />
-                      )}
-                      <Folder size={16} />
-                      <span>{folder}</span>
-                      <small>{notes.length}</small>
-                    </button>
-                  )}
-                  {(!collapsed.includes(folder) || query) &&
-                    notes.map((n) => (
-                      <button
-                        key={n.id}
-                        className={
-                          "note-row " + (note?.id === n.id ? "selected" : "")
-                        }
-                        onClick={() => openNote(n.id)}
-                      >
-                        <FileText size={15} />
-                        <span>{n.title || "Без названия"}</span>
-                        {note?.id === n.id && <i />}
-                      </button>
-                    ))}
-                </div>
-              );
-            })}
-            {!filtered.length && (
-              <p className="empty-search">Ничего не найдено</p>
-            )}
-          </nav>
+          {path ? (
+            <ProjectTree
+              workspace={workspace}
+              query={query}
+              onOpen={openNote}
+              onCreate={addNode}
+              onAction={nodeAction}
+              onMove={move}
+            />
+          ) : (
+            <p className="sidebar-project-hint">
+              Откройте или создайте проект через меню выше.
+            </p>
+          )}
           <div className="sidebar-bottom">
             <div className="local-badge">
               <span />
-              Ваши записи — на вашем устройстве
+              Записи хранятся на вашем устройстве
             </div>
-            <button onClick={() => setDialog("help")}>
-              <CircleHelp size={16} />
-              Краткое руководство
-              <Keyboard size={14} />
-            </button>
-            <button onClick={() => setDialog("settings")}>
+            <button onClick={() => setSettings(true)}>
               <Settings2 size={16} />
-              Настройки пространства
+              Настройки
             </button>
             <div className="sidebar-version">
-              NOTARIUM <span>0.1 · первая версия</span>
+              NOTARIUM <span>0.2</span>
             </div>
           </div>
         </aside>
       )}
-      <main className="main">
+      <main className="main" ref={main}>
         <header className="topbar">
           {(!sidebar || focus) && (
             <button
               className="icon-button"
-              title="Показать панель"
+              aria-label="Показать панель"
               onClick={() => {
                 setSidebar(true);
                 setFocus(false);
@@ -536,359 +710,374 @@ export default function App() {
             </button>
           )}
           <div className="tabs">
-            {workspace.tabs.map((id) => {
-              const n = workspace.notes.find((n) => n.id === id);
-              if (!n) return null;
-              return (
-                <div
-                  key={id}
-                  className={"tab " + (id === note?.id ? "active" : "")}
-                >
-                  <button onClick={() => openNote(id)}>
-                    <FileText size={14} />
-                    <span>{n.title || "Без названия"}</span>
-                  </button>
-                  <button title="Закрыть вкладку" onClick={() => closeTab(id)}>
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
-            <button className="tab-plus" title="Новая запись" onClick={addNote}>
-              <Plus size={17} />
-            </button>
+            {path &&
+              workspace.tabs.map((id) => {
+                const n = workspace.notes.find((n) => n.id === id);
+                return n ? (
+                  <div
+                    key={id}
+                    className={"tab " + (id === note?.id ? "active" : "")}
+                  >
+                    <button onClick={() => openNote(id)}>
+                      <FileText size={14} />
+                      <span>{n.title}</span>
+                    </button>
+                    <button
+                      aria-label={`Закрыть ${n.title}`}
+                      onClick={() =>
+                        commit((w) => {
+                          const tabs = w.tabs.filter((t) => t !== id);
+                          return {
+                            ...w,
+                            tabs,
+                            activeId:
+                              w.activeId === id
+                                ? (tabs.at(-1) ?? "")
+                                : w.activeId,
+                          };
+                        }, false)
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ) : null;
+              })}
           </div>
           <button
-            className="command-trigger"
-            title="Палитра команд · Ctrl+K"
+            className="icon-button"
+            title="Команды"
+            aria-label="Команды"
             onClick={() => {
               setCommandQuery("");
-              setDialog("commands");
+              setDialog({ kind: "commands" });
             }}
           >
-            <Command size={15} />
-            <kbd>Ctrl K</kbd>
+            <Command size={16} />
+          </button>
+          <button
+            className="icon-button"
+            title="Настройки"
+            aria-label="Настройки"
+            onClick={() => setSettings(true)}
+          >
+            <Settings2 size={16} />
           </button>
         </header>
         <div className="document-toolbar">
           <div className="breadcrumb">
             <BookOpen size={14} />
             <span>{workspace.name}</span>
-            {note && (
-              <>
-                <ChevronRight size={12} />
-                {note.folder && (
-                  <>
-                    <span>{note.folder}</span>
-                    <ChevronRight size={12} />
-                  </>
-                )}
-                <span className="breadcrumb-current">
-                  {note.title || "Без названия"}
-                </span>
-              </>
+            {path && note && (
+              <span className="breadcrumb-current">
+                / {breadcrumb(note.id)}
+              </span>
             )}
           </div>
           <div className="document-actions">
-            <span className="saved">
-              <Check size={13} />
-              {status}
-            </span>
+            {path && (
+              <span className="saved">
+                <Check size={13} />
+                {status}
+              </span>
+            )}
             <button
-              title="Режим фокуса"
               className="icon-button"
-              onClick={() => setFocus(!focus)}
+              aria-label="Режим фокуса"
+              onClick={() => setFocus((v) => !v)}
             >
               <Maximize2 size={16} />
             </button>
             <div className="menu-wrapper">
               <button
-                title="Действия с документом"
                 className="icon-button"
-                onClick={() => setMenu(!menu)}
+                aria-label="Действия с документом"
+                title="Действия с документом"
+                onClick={() => setDocumentMenu((v) => !v)}
               >
-                <MoreHorizontal size={20} />
+                <MoreHorizontal size={19} />
               </button>
-              {menu && (
+              {documentMenu && (
                 <div className="dropdown">
+                  {path && note && (
+                    <button
+                      onClick={() => {
+                        window.print();
+                        setDocumentMenu(false);
+                      }}
+                    >
+                      <Download size={15} />
+                      Печать / PDF
+                    </button>
+                  )}
                   <button
-                    onClick={() => {
-                      window.print();
-                      setMenu(false);
-                    }}
+                    onClick={() =>
+                      void run(async () => {
+                        await exportWorkspace(current.current);
+                        setDocumentMenu(false);
+                      })
+                    }
                   >
                     <Download size={15} />
-                    Печать / PDF
+                    Экспорт проекта в JSON
                   </button>
                   <button
-                    onClick={() => {
-                      void safeExport();
-                      setMenu(false);
-                    }}
-                  >
-                    <Download size={15} />
-                    Экспорт пространства
-                  </button>
-                  <button
-                    onClick={() => {
-                      void openWorkspace();
-                      setMenu(false);
-                    }}
+                    disabled={!path}
+                    onClick={() =>
+                      void run(async () => {
+                        const w = await openWorkspaceFile();
+                        if (w) {
+                          commit(() => ({ ...w, name: current.current.name }));
+                          notify("Импортировано. Изменение можно отменить.");
+                        }
+                        setDocumentMenu(false);
+                      })
+                    }
                   >
                     <Upload size={15} />
-                    Открыть файл пространства
+                    Импорт записей из JSON
                   </button>
-                  {note && (
-                    <>
-                      <button
-                        onClick={() => {
-                          const n = {
-                            ...structuredClone(note),
-                            id: uid(),
-                            title: note.title + " — копия",
-                          };
-                          commit((w) => ({
-                            ...w,
-                            notes: [...w.notes, n],
-                            tabs: [...w.tabs, n.id],
-                            activeId: n.id,
-                          }));
-                          setMenu(false);
-                        }}
-                      >
-                        <Copy size={15} />
-                        Копировать документ
-                      </button>
-                      <button className="danger" onClick={deleteNote}>
-                        <Trash2 size={15} />
-                        Удалить документ
-                      </button>
-                    </>
-                  )}
+                  <button
+                    onClick={() => {
+                      setSettings(true);
+                      setDocumentMenu(false);
+                    }}
+                  >
+                    <Settings2 size={15} />
+                    Настройки
+                  </button>
                 </div>
               )}
             </div>
           </div>
         </div>
-        {error && (
+        {(error || saveError) && (
           <div className="error-banner">
-            {error}
-            <button onClick={() => setError("")}>
+            <span>{error || saveError}</span>
+            {saveError && (
+              <button
+                onClick={() =>
+                  void run(async () => {
+                    await saveNow();
+                    setSaveError("");
+                    setStatus("Сохранено");
+                  })
+                }
+              >
+                Повторить сохранение
+              </button>
+            )}
+            <button
+              aria-label="Закрыть сообщение"
+              onClick={() => {
+                setError("");
+                setSaveError("");
+              }}
+            >
               <X size={14} />
             </button>
           </div>
         )}
-        {note ? (
-          <>
-            <div className="editor-scroll">
-              <article
-                className="document"
-                style={{ width: 780, zoom: zoom / 100 }}
+        {!path ? (
+          <div className="empty-workspace">
+            <BookOpen size={46} />
+            <h1>Ваши записи — в вашей папке</h1>
+            <p>Создайте корневую папку проекта или откройте существующую.</p>
+            {workspace.notes.length > 0 && (
+              <p className="legacy-message">
+                Найдены прежние записи: {workspace.notes.length}. При создании
+                проекта они будут перенесены в выбранную папку. Исходная копия
+                сохранится.
+              </p>
+            )}
+            <div className="welcome-actions">
+              <button className="primary" disabled={busy} onClick={createNew}>
+                <FolderPlus size={17} />
+                {workspace.notes.length
+                  ? "Сохранить записи в папку"
+                  : "Создать проект"}
+              </button>
+              <button
+                className="secondary"
+                disabled={busy}
+                onClick={openExisting}
               >
-                <div className="note-eyebrow">
-                  <span className="document-symbol">
-                    <FileText size={22} />
-                  </span>
-                  <span>ЛЕКЦИОННАЯ ТЕТРАДЬ</span>
-                </div>
+                <FolderOpen size={17} />
+                Открыть проект
+              </button>
+            </div>
+          </div>
+        ) : note ? (
+          <div ref={scroll} className="editor-scroll">
+            <article
+              className="document"
+              style={{ width: 780, zoom: preferences.zoom / 100 }}
+            >
+              <div className="note-eyebrow">
+                <span className="document-symbol">
+                  <FileText size={22} />
+                </span>
+              </div>
+              <input
+                className="note-title"
+                aria-label="Название документа"
+                placeholder="Без названия"
+                value={note.title}
+                onChange={(e) => {
+                  const title = e.target.value;
+                  const duplicate = nodes.some(
+                    (n) =>
+                      n.id !== note.id &&
+                      n.parentId === note.parentId &&
+                      n.title.toLowerCase() === title.toLowerCase(),
+                  );
+                  if (!duplicate) editNote((n) => ({ ...n, title }), true);
+                }}
+                onBlur={() => {
+                  if (!note.title.trim())
+                    editNote((n) => ({
+                      ...n,
+                      title: uniqueTitle(
+                        {
+                          ...workspace,
+                          notes: workspace.notes.filter((x) => x.id !== n.id),
+                        },
+                        n.parentId,
+                      ),
+                    }));
+                }}
+              />
+              <div className="note-meta">
+                <span>
+                  {new Date(note.updated).toLocaleDateString("ru-RU", {
+                    day: "numeric",
+                    month: "long",
+                  })}
+                </span>
+                <i />
+                <span>
+                  {
+                    documentText(note.content)
+                      .trim()
+                      .split(/\s+/)
+                      .filter(Boolean).length
+                  }{" "}
+                  слов
+                </span>
                 <input
-                  className="note-title"
-                  aria-label="Название документа"
-                  value={note.title}
-                  placeholder="Без названия"
-                  onChange={(e) =>
-                    editNote((n) => ({ ...n, title: e.target.value }), true)
+                  aria-label="Теги через запятую"
+                  placeholder="+ теги"
+                  key={note.id}
+                  defaultValue={note.tags.join(", ")}
+                  onBlur={(e) =>
+                    editNote((n) => ({
+                      ...n,
+                      tags: e.target.value
+                        .split(",")
+                        .map((s) => s.trim().replace(/^#/, ""))
+                        .filter(Boolean),
+                    }))
                   }
                 />
-                <div className="note-meta">
-                  <span>
-                    {new Date(note.updated).toLocaleDateString("ru-RU", {
-                      day: "numeric",
-                      month: "long",
-                    })}
-                  </span>
-                  <i />
-                  <span>{count} слов</span>
-                  <i />
-                  <input
-                    aria-label="Теги через запятую"
-                    placeholder="+ теги"
-                    value={note.tags.join(", ")}
-                    onChange={(e) =>
-                      editNote(
-                        (n) => ({
-                          ...n,
-                          tags: e.target.value
-                            .split(",")
-                            .map((s) => s.trim().replace(/^#/, "")),
-                        }),
-                        true,
-                      )
-                    }
-                  />
-                  <select
-                    aria-label="Папка документа"
-                    value={note.folder}
-                    onChange={(e) =>
-                      editNote((n) => ({ ...n, folder: e.target.value }))
-                    }
-                  >
-                    <option value="">Без папки</option>
-                    {folders.filter(Boolean).map((f) => (
-                      <option key={f}>{f}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="blocks">
-                  {note.blocks.map((block, i) => (
-                    <section
-                      className="content-block"
-                      id={"block-" + block.id}
-                      key={block.id}
-                    >
-                      <div className="block-controls">
-                        <button
-                          title="Вставить блок ниже"
-                          onClick={() => {
-                            document
-                              .getElementById("insert-" + block.id)
-                              ?.classList.toggle("open");
-                          }}
-                        >
-                          <Plus size={14} />
-                        </button>
-                        <button
-                          title="Переместить выше"
-                          disabled={i === 0}
-                          onClick={() => moveBlock(block.id, -1)}
-                        >
-                          <ArrowUp size={13} />
-                        </button>
-                        <button
-                          title="Переместить ниже"
-                          disabled={i === note.blocks.length - 1}
-                          onClick={() => moveBlock(block.id, 1)}
-                        >
-                          <ArrowDown size={13} />
-                        </button>
-                        <button
-                          title="Удалить блок"
-                          onClick={() =>
-                            editNote((n) => ({
-                              ...n,
-                              blocks: n.blocks.filter((b) => b.id !== block.id),
-                            }))
-                          }
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                      {block.type === "text" ? (
-                        <TextBlock
-                          html={block.html}
-                          onChange={(html) => updateBlock({ ...block, html })}
-                          onLink={openNote}
-                        />
-                      ) : block.type === "math" ? (
-                        <MathBlock block={block} onChange={updateBlock} />
-                      ) : block.type === "drawing" ? (
-                        <DrawingBlock block={block} onChange={updateBlock} />
-                      ) : (
-                        <PlotBlock block={block} onChange={updateBlock} />
-                      )}
-                      <div className="insert-between" id={"insert-" + block.id}>
-                        {blockTypes.map(({ type, label, Icon }) => (
-                          <button
-                            key={type}
-                            onClick={() => addBlock(type, block.id)}
-                          >
-                            <Icon size={14} />
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  ))}
-                </div>
-                <div className="add-block-panel">
-                  <span>Продолжить конспект</span>
+              </div>
+              <DocumentEditor
+                key={note.id}
+                ref={editor}
+                content={note.content}
+                onChange={(content) =>
+                  editNote((n) => ({ ...n, content }), true)
+                }
+                onLink={openNote}
+              />
+              <div className="backlinks">
+                <button
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setDialog({ kind: "link" })}
+                >
+                  <Link2 size={14} />
+                  Связать с записью
+                </button>
+                {backlinks.length > 0 && (
                   <div>
-                    {blockTypes.map(({ type, label, Icon, key }) => (
-                      <button
-                        key={type}
-                        onClick={() => addBlock(type)}
-                        title={`Ctrl+Alt+${key}`}
-                      >
-                        <Icon size={17} />
-                        {label}
+                    Обратные ссылки:{" "}
+                    {backlinks.map((n) => (
+                      <button key={n.id} onClick={() => openNote(n.id)}>
+                        {n.title}
                       </button>
                     ))}
                   </div>
-                </div>
-                <div className="backlinks">
-                  <button onClick={() => setDialog("link")}>
-                    <Link2 size={14} />
-                    Связать с записью
-                  </button>
-                  {backlinks.length > 0 && (
-                    <div>
-                      Обратные ссылки:{" "}
-                      {backlinks.map((n) => (
-                        <button key={n.id} onClick={() => openNote(n.id)}>
-                          {n.title}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </article>
-              <div className="page-bottom">Место для следующей мысли.</div>
-            </div>
-            <footer className="statusbar">
-              <span>
-                <span className="status-dot" />
-                Локальное пространство
-              </span>
-              <div>
-                <button
-                  disabled={!history.current.past.length}
-                  title="Отменить изменение документа · Ctrl+Alt+Z"
-                  onClick={() => undo()}
-                >
-                  <Undo2 size={14} />
-                </button>
-                <button
-                  disabled={!history.current.future.length}
-                  title="Повторить изменение документа"
-                  onClick={() => undo(true)}
-                >
-                  <Redo2 size={14} />
-                </button>
-                <span>{note.blocks.length} блоков</span>
-                <button
-                  onClick={() =>
-                    setZoom((z) => (z === 100 ? 85 : z === 85 ? 115 : 100))
-                  }
-                >
-                  {zoom}%
-                </button>
-                <button onClick={() => setDialog("help")}>
-                  <Keyboard size={14} />
-                </button>
+                )}
               </div>
-            </footer>
-          </>
+            </article>
+          </div>
         ) : (
           <div className="empty-workspace">
-            <BookOpen size={48} />
-            <h1>Место для ваших мыслей</h1>
-            <p>Откройте запись слева или создайте новую.</p>
-            <button className="primary" onClick={addNote}>
+            <FileText size={44} />
+            <h1>Проект открыт</h1>
+            <p>Откройте запись в библиотеке или добавьте новую через «+».</p>
+            <button className="secondary" onClick={() => addNode("note", null)}>
               <Plus size={17} />
               Создать запись
             </button>
           </div>
         )}
+        <footer className="statusbar">
+          <button
+            className="status-path"
+            title={path ?? "Папка не выбрана"}
+            onClick={() => {
+              if (path) void run(revealProject);
+              else createNew();
+            }}
+          >
+            <span className="status-dot" />
+            {path ?? "Выбрать папку проекта"}
+          </button>
+          <div>
+            <button
+              disabled={!history.current.past.length}
+              aria-label="Отменить изменение проекта"
+              onClick={() => undo()}
+            >
+              <Undo2 size={14} />
+            </button>
+            <button
+              disabled={!history.current.future.length}
+              aria-label="Повторить изменение проекта"
+              onClick={() => undo(true)}
+            >
+              <Redo2 size={14} />
+            </button>
+            <label className="zoom-control">
+              <input
+                aria-label="Масштаб документа"
+                type="range"
+                min="25"
+                max="250"
+                step="1"
+                value={preferences.zoom}
+                onChange={(e) =>
+                  setPreferences((p) => ({ ...p, zoom: +e.target.value }))
+                }
+              />
+              <input
+                aria-label="Процент масштаба"
+                type="number"
+                min="25"
+                max="250"
+                value={preferences.zoom}
+                onChange={(e) => {
+                  if (e.target.value)
+                    setPreferences((p) => ({
+                      ...p,
+                      zoom: clampZoom(+e.target.value),
+                    }));
+                }}
+              />
+              <span>%</span>
+            </label>
+          </div>
+        </footer>
       </main>
       {toast && (
         <div className="toast">
@@ -905,67 +1094,188 @@ export default function App() {
         >
           <div
             className={
-              "modal " + (dialog === "commands" ? "command-modal" : "")
+              "modal " + (dialog.kind === "commands" ? "command-modal" : "")
             }
             role="dialog"
             aria-modal="true"
             aria-label={
-              dialog === "commands" ? "Палитра команд" : "Настройки и помощь"
+              dialog.kind === "createProject"
+                ? "Создать проект"
+                : dialog.kind === "commands"
+                  ? "Команды"
+                  : "Действия с объектом"
             }
           >
             <button
               className="modal-close icon-button"
-              title="Закрыть"
+              aria-label="Закрыть диалог"
               onClick={() => setDialog(null)}
             >
               <X size={18} />
             </button>
-            {dialog === "commands" ? (
-              <>
-                <div className="command-input">
-                  <Search size={20} />
+            {dialog.kind === "createProject" ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  createSubmit();
+                }}
+              >
+                <h2>Создать проект</h2>
+                <p>
+                  Выберите имя, затем расположение. Notarium создаст там новую
+                  корневую папку.
+                </p>
+                <label className="field-label">
+                  Имя проекта
                   <input
                     autoFocus
-                    placeholder="Команда или название записи…"
+                    aria-label="Имя проекта"
+                    value={field}
+                    onChange={(e) => setField(e.target.value)}
+                  />
+                </label>
+                {!path && workspace.notes.length > 0 && (
+                  <p>Прежние записи будут перенесены в новый проект.</p>
+                )}
+                <button
+                  className="primary"
+                  disabled={busy || !field.trim()}
+                  type="submit"
+                >
+                  Выбрать расположение…
+                </button>
+              </form>
+            ) : dialog.kind === "rename" ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  renameSubmit();
+                }}
+              >
+                <h2>Переименовать</h2>
+                <label className="field-label">
+                  Название
+                  <input
+                    aria-label="Новое название"
+                    autoFocus
+                    value={field}
+                    onChange={(e) => setField(e.target.value)}
+                  />
+                </label>
+                <button className="primary" type="submit">
+                  Сохранить
+                </button>
+              </form>
+            ) : dialog.kind === "move" ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  move(dialog.id, destination || null);
+                  setDialog(null);
+                }}
+              >
+                <h2>Переместить «{modalNode?.title}»</h2>
+                <label className="field-label">
+                  Родитель
+                  <select
+                    aria-label="Родитель объекта"
+                    value={destination}
+                    onChange={(e) => setDestination(e.target.value)}
+                  >
+                    <option value="">Корень проекта</option>
+                    {nodes
+                      .filter(
+                        (n) => !descendants(workspace, dialog.id).has(n.id),
+                      )
+                      .map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {breadcrumb(n.id)}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <button className="primary" type="submit">
+                  Переместить
+                </button>
+              </form>
+            ) : dialog.kind === "delete" ? (
+              <>
+                <h2>Удалить «{modalNode?.title}»?</h2>
+                <p>
+                  Будет удалён этот объект и его потомки (
+                  {descendants(workspace, dialog.id).size - 1}). Действие можно
+                  отменить до закрытия проекта.
+                </p>
+                <button
+                  className="primary danger-button"
+                  onClick={() => {
+                    commit((w) => removeNode(w, dialog.id));
+                    setDialog(null);
+                  }}
+                >
+                  Удалить
+                </button>
+              </>
+            ) : dialog.kind === "link" ? (
+              <>
+                <h2>Ссылка на запись</h2>
+                <div className="link-list">
+                  {workspace.notes
+                    .filter((n) => n.id !== note?.id)
+                    .map((n) => (
+                      <button
+                        key={n.id}
+                        onClick={() => {
+                          editor.current?.insertLink(n.id, n.title);
+                          setDialog(null);
+                        }}
+                      >
+                        <FileText size={16} />
+                        {n.title}
+                      </button>
+                    ))}
+                  {workspace.notes.length < 2 && (
+                    <p>Создайте ещё одну запись, чтобы связать документы.</p>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="command-input">
+                  <Search size={19} />
+                  <input
+                    autoFocus
+                    aria-label="Найти команду или запись"
+                    placeholder="Команда или запись…"
                     value={commandQuery}
                     onChange={(e) => setCommandQuery(e.target.value)}
                   />
-                  <kbd>Esc</kbd>
                 </div>
                 <div className="command-list">
-                  <span className="small-label">ДОБАВИТЬ В ДОКУМЕНТ</span>
-                  {note &&
-                    blockTypes
-                      .filter((x) =>
-                        (x.label + " " + x.description)
+                  {path &&
+                    (
+                      [
+                        { kind: "math", label: "Вставить формулу" },
+                        { kind: "drawing", label: "Вставить рисунок" },
+                        { kind: "plot", label: "Вставить график" },
+                      ] as const
+                    )
+                      .filter((n) =>
+                        n.label
                           .toLowerCase()
                           .includes(commandQuery.toLowerCase()),
                       )
-                      .map(({ type, label, description, Icon, key }) => (
-                        <button key={type} onClick={() => addBlock(type)}>
-                          <span className="command-icon">
-                            <Icon size={20} />
-                          </span>
-                          <span>
-                            {label}
-                            <small>{description}</small>
-                          </span>
-                          <kbd>Ctrl Alt {key}</kbd>
+                      .map((n) => (
+                        <button
+                          key={n.kind}
+                          onClick={() => {
+                            editor.current?.insertObject(n.kind);
+                            setDialog(null);
+                          }}
+                        >
+                          {n.label}
                         </button>
                       ))}
-                  <button
-                    onClick={() => {
-                      addNote();
-                      setDialog(null);
-                    }}
-                  >
-                    <span className="command-icon">
-                      <Plus size={20} />
-                    </span>
-                    <span>Новая запись</span>
-                    <kbd>Ctrl N</kbd>
-                  </button>
-                  <span className="small-label">ЗАПИСИ</span>
                   {workspace.notes
                     .filter((n) =>
                       n.title
@@ -980,137 +1290,14 @@ export default function App() {
                           setDialog(null);
                         }}
                       >
-                        <FileText size={18} />
-                        <span>{n.title}</span>
-                        <small>{n.folder}</small>
-                      </button>
-                    ))}
-                </div>
-              </>
-            ) : dialog === "help" ? (
-              <>
-                <span className="modal-emoji">✦</span>
-                <h2>Записывайте в своём ритме</h2>
-                <p>
-                  Текст, математика и рисунки живут в одном конспекте.
-                  Добавляйте блоки снизу или через палитру команд.
-                </p>
-                <div className="shortcut-list">
-                  {[
-                    ["Ctrl K", "Команды и переход к записи"],
-                    ["Ctrl N", "Новая запись"],
-                    ["Ctrl Alt 1…4", "Текст / формула / рисунок / график"],
-                    ["Ctrl Shift F", "Поиск во всех записях"],
-                    ["Ctrl B / I", "Жирный / курсив"],
-                    ["Ctrl Z", "Отменить ввод в тексте"],
-                    ["Ctrl Alt Z", "Отменить изменение документа"],
-                    ["Ctrl Alt Shift Z", "Повторить изменение документа"],
-                  ].map(([key, label]) => (
-                    <div key={key}>
-                      <span>{label}</span>
-                      <kbd>{key}</kbd>
-                    </div>
-                  ))}
-                </div>
-                <h3>Математика без лишних команд</h3>
-                <p className="syntax-examples">
-                  a/b · x_i^2 · sqrt(x) · alpha · int_0^t(f(x) dx) · matrix_3,4
-                </p>
-                <p>
-                  Двойной клик по формуле открывает визуальный редактор. Для
-                  графиков разделяйте функции точкой с запятой.
-                </p>
-                <p className="hint">
-                  На macOS вместо Ctrl используйте ⌘. Экспорт PDF доступен через
-                  меню документа и системную печать.
-                </p>
-              </>
-            ) : dialog === "settings" ? (
-              <>
-                <h2>Ваше пространство</h2>
-                <p>
-                  Записи сохраняются автоматически на этом устройстве.
-                  Переносите их открытым JSON-файлом.
-                </p>
-                <label className="field-label">
-                  Название
-                  <input
-                    value={workspace.name}
-                    onChange={(e) =>
-                      commit(
-                        (w) => ({ ...w, name: e.target.value }),
-                        true,
-                        true,
-                      )
-                    }
-                  />
-                </label>
-                <div className="settings-actions">
-                  <button onClick={() => void safeExport()}>
-                    <Download size={17} />
-                    Экспортировать все записи
-                  </button>
-                  <button
-                    onClick={() => {
-                      void openWorkspace();
-                      setDialog(null);
-                    }}
-                  >
-                    <Upload size={17} />
-                    Открыть пространство из JSON
-                  </button>
-                </div>
-                <p className="hint">
-                  Импорт заменяет открытое пространство; действие можно
-                  отменить. Для надёжного переноса используйте экспорт.
-                </p>
-                <div className="about">
-                  Notarium 0.1 <span>Сделано для мыслей, которые не ждут.</span>
-                </div>
-              </>
-            ) : (
-              <>
-                <h2>Ссылка на запись</h2>
-                <p>
-                  Выберите документ. Ссылка продолжит работать после
-                  переименования.
-                </p>
-                <div className="link-list">
-                  {workspace.notes
-                    .filter((n) => n.id !== note?.id)
-                    .map((n) => (
-                      <button
-                        key={n.id}
-                        onClick={() => {
-                          const link = document.createElement("a");
-                          link.href = "notarium:" + n.id;
-                          link.textContent = n.title;
-                          editNote((doc) => ({
-                            ...doc,
-                            blocks: [
-                              ...doc.blocks,
-                              {
-                                id: uid(),
-                                type: "text",
-                                html: `<p>${link.outerHTML}</p>`,
-                              },
-                            ],
-                          }));
-                          setDialog(null);
-                        }}
-                      >
-                        <FileText size={17} />
+                        <FileText size={16} />
                         {n.title}
                       </button>
                     ))}
-                  {workspace.notes.length < 2 && (
-                    <p className="hint">
-                      Создайте ещё одну запись, чтобы связать документы.
-                    </p>
-                  )}
                 </div>
               </>
             )}
+            {error && <p className="error">{error}</p>}
           </div>
         </div>
       )}

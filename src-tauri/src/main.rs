@@ -5,8 +5,17 @@
 fn configure_linux_runtime() {
     #[cfg(target_os = "linux")]
     {
-        for name in ["GTK_PATH", "GIO_MODULE_DIR", "GTK_EXE_PREFIX", "LD_LIBRARY_PATH", "LD_PRELOAD"] {
-            if std::env::var(name).map(|value| value.contains("/snap/")).unwrap_or(false) {
+        for name in [
+            "GTK_PATH",
+            "GIO_MODULE_DIR",
+            "GTK_EXE_PREFIX",
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+        ] {
+            if std::env::var(name)
+                .map(|value| value.contains("/snap/"))
+                .unwrap_or(false)
+            {
                 std::env::remove_var(name);
             }
         }
@@ -14,13 +23,15 @@ fn configure_linux_runtime() {
         // Respect an explicitly configured renderer on the user's machine.
         if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
             && std::fs::read_to_string("/sys/class/dmi/id/product_name")
-                .map(|name| name.trim() == "VirtualBox").unwrap_or(false)
+                .map(|name| name.trim() == "VirtualBox")
+                .unwrap_or(false)
         {
             std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
     }
 }
 
+mod project;
 use tauri::Manager;
 
 fn main() {
@@ -33,6 +44,16 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .manage(project::ProjectState::default())
+        .invoke_handler(tauri::generate_handler![
+            project::get_app_state,
+            project::open_project,
+            project::create_project,
+            project::save_project,
+            project::move_project,
+            project::save_preferences,
+            project::reveal_project
+        ])
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .run(tauri::generate_context!())

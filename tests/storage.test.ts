@@ -1,117 +1,103 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { seedWorkspace } from "../src/core/model";
-const { entries, write, save, open } = vi.hoisted(() => ({
-  entries: new Map<string, string>(),
+const { invoke, write, save, open, read } = vi.hoisted(() => ({
+  invoke: vi.fn(),
   write: vi.fn(),
   save: vi.fn(),
   open: vi.fn(),
+  read: vi.fn(),
 }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/plugin-fs", () => ({
-  BaseDirectory: { AppLocalData: 28 },
-  mkdir: vi.fn(),
-  exists: async (p: string) => entries.has(p),
-  readTextFile: async (p: string) => {
-    if (!entries.has(p)) throw new Error("Missing file");
-    return entries.get(p)!;
-  },
   writeTextFile: write,
-  rename: async (from: string, to: string) => {
-    if (!entries.has(from)) throw new Error("Missing pending file");
-    entries.set(to, entries.get(from)!);
-    entries.delete(from);
-  },
+  readTextFile: read,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save, open }));
-describe("Native files, dialogs and recovery", () => {
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open, save }));
+describe("Native projects and dialogs", () => {
   beforeEach(() => {
-    entries.clear();
     vi.resetModules();
-    write.mockReset().mockImplementation(async (p: string, s: string) => {
-      entries.set(p, s);
-    });
-    save.mockReset();
-    open.mockReset();
+    for (const mock of [invoke, write, save, open, read]) mock.mockReset();
+    invoke.mockResolvedValue(undefined);
   });
-  it("saves editable files and the previous revision", async () => {
-    const { persistWorkspace, loadWorkspace } =
-      await import("../src/core/storage");
-    const first = seedWorkspace();
-    await persistWorkspace(first);
-    const second = { ...first, name: "Updated" };
-    await persistWorkspace(second);
-    expect(JSON.parse(entries.get("workspace.backup.json")!)).toEqual(first);
-    expect(await loadWorkspace()).toEqual(second);
-    expect(entries.has("workspace.pending.json")).toBe(false);
-  });
-  it("recovers the backup without overwriting a corrupt main file", async () => {
+  it("loads project state and clamps persisted zoom", async () => {
     const w = seedWorkspace();
-    entries.set("workspace.json", "{broken");
-    entries.set("workspace.backup.json", JSON.stringify(w));
-    const { loadWorkspace } = await import("../src/core/storage");
-    expect(await loadWorkspace()).toEqual(w);
-    expect(entries.get("workspace.json")).toBe("{broken");
+    invoke.mockResolvedValue({
+      workspace: w,
+      path: "/project",
+      preferences: { zoom: 999 },
+    });
+    const { loadAppState } = await import("../src/core/storage");
+    const s = await loadAppState();
+    expect(s.workspace).toEqual(w);
+    expect(s.preferences!.zoom).toBe(250);
   });
-  it("does not replace unparseable user data", async () => {
-    entries.set("workspace.json", "bad");
-    entries.set("workspace.backup.json", "bad");
-    const { loadWorkspace } = await import("../src/core/storage");
-    await expect(loadWorkspace()).rejects.toThrow();
-    expect(entries.get("workspace.json")).toBe("bad");
-  });
-  it("serializes overlapping writes", async () => {
+  it("queues writes and binds each save to its originating project path", async () => {
     const { persistWorkspace } = await import("../src/core/storage");
     const w = seedWorkspace();
     await Promise.all([
-      persistWorkspace(w),
-      persistWorkspace({ ...w, name: "second" }),
-      persistWorkspace({ ...w, name: "third" }),
+      persistWorkspace(w, "/old"),
+      persistWorkspace({ ...w, name: "second" }, "/old"),
     ]);
-    expect(JSON.parse(entries.get("workspace.json")!)).toHaveProperty(
-      "name",
-      "third",
-    );
-    expect(JSON.parse(entries.get("workspace.backup.json")!)).toHaveProperty(
-      "name",
-      "second",
-    );
+    expect(
+      invoke.mock.calls.map((c) => [
+        c[0],
+        c[1].expectedPath,
+        c[1].workspace.name,
+      ]),
+    ).toEqual([
+      ["save_project", "/old", w.name],
+      ["save_project", "/old", "second"],
+    ]);
   });
-  it("keeps the main snapshot intact after a disk error and allows retry", async () => {
+  it("can retry after a rejected write", async () => {
+    invoke.mockRejectedValueOnce(new Error("disk"));
     const { persistWorkspace } = await import("../src/core/storage");
-    const w = seedWorkspace();
-    await persistWorkspace(w);
-    write.mockRejectedValueOnce(new Error("Disk full"));
-    await expect(persistWorkspace({ ...w, name: "changed" })).rejects.toThrow(
-      "Disk full",
-    );
-    expect(JSON.parse(entries.get("workspace.json")!)).toEqual(w);
-    await persistWorkspace({ ...w, name: "retried" });
-    expect(JSON.parse(entries.get("workspace.json")!)).toHaveProperty(
-      "name",
-      "retried",
-    );
+    await expect(persistWorkspace(seedWorkspace(), "/p")).rejects.toThrow();
+    await expect(
+      persistWorkspace(seedWorkspace(), "/p"),
+    ).resolves.toBeUndefined();
   });
-  it("exports through the native save dialog", async () => {
-    save.mockResolvedValue("/chosen/formula.tex");
-    const { exportTextFile } = await import("../src/core/storage");
-    await exportTextFile("formula.tex", "x^2");
-    expect(entries.get("/chosen/formula.tex")).toBe("x^2");
-  });
-  it("cancelling native dialogs does not write or import data", async () => {
-    save.mockResolvedValue(null);
+  it("cancelling a folder selection does not switch projects", async () => {
     open.mockResolvedValue(null);
-    const { exportTextFile, openWorkspaceFile } =
+    const { openProject, createProject, moveProject } =
       await import("../src/core/storage");
-    await exportTextFile("a.svg", "svg");
-    expect(write).not.toHaveBeenCalled();
-    expect(await openWorkspaceFile()).toBeNull();
+    expect(await openProject()).toBeNull();
+    expect(await createProject("P", seedWorkspace())).toBeNull();
+    expect(await moveProject()).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
   });
-  it("validates files selected in the native open dialog", async () => {
-    open.mockResolvedValue("/chosen/a.json");
-    entries.set("/chosen/a.json", '{"version":99}');
+  it("uses the directory picker for creating a root folder", async () => {
+    const w = seedWorkspace();
+    open.mockResolvedValue("/documents");
+    invoke.mockResolvedValue({
+      workspace: { ...w, name: "P" },
+      path: "/documents/P",
+    });
+    const { createProject } = await import("../src/core/storage");
+    expect((await createProject("P", w))!.path).toBe("/documents/P");
+    expect(invoke).toHaveBeenCalledWith("create_project", {
+      parent: "/documents",
+      name: "P",
+      workspace: { ...w, name: "P" },
+    });
+  });
+  it("rejects incompatible projects before editing", async () => {
+    open.mockResolvedValue("/bad");
+    invoke.mockResolvedValue({ workspace: { version: 99 }, path: "/bad" });
+    const { openProject } = await import("../src/core/storage");
+    await expect(openProject()).rejects.toThrow();
+  });
+  it("exports through the native save dialog and leaves cancelled exports untouched", async () => {
+    save.mockResolvedValueOnce("/chosen/a.tex").mockResolvedValueOnce(null);
+    const { exportTextFile } = await import("../src/core/storage");
+    await exportTextFile("a.tex", "x^2");
+    await exportTextFile("b.tex", "y");
+    expect(write).toHaveBeenCalledExactlyOnceWith("/chosen/a.tex", "x^2");
+  });
+  it("validates imported snapshots", async () => {
+    open.mockResolvedValue("/in.json");
+    read.mockResolvedValue('{"version":99}');
     const { openWorkspaceFile } = await import("../src/core/storage");
     await expect(openWorkspaceFile()).rejects.toThrow();
-    const w = seedWorkspace();
-    entries.set("/chosen/a.json", JSON.stringify(w));
-    expect(await openWorkspaceFile()).toEqual(w);
   });
 });

@@ -1,55 +1,83 @@
-import {
-  BaseDirectory,
-  mkdir,
-  exists,
-  readTextFile,
-  writeTextFile,
-  rename,
-} from "@tauri-apps/plugin-fs";
+import { invoke } from "@tauri-apps/api/core";
+import { writeTextFile, readTextFile } from "@tauri-apps/plugin-fs";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { seedWorkspace, validateWorkspace, type Workspace } from "./model";
-const opts = { baseDir: BaseDirectory.AppLocalData };
-let cache: string | null = null;
+import { validateWorkspace, type Workspace } from "./model";
+import { normalizePreferences, type Preferences } from "./preferences";
+export type ProjectSession = {
+  workspace: Workspace | null;
+  path: string | null;
+  preferences?: Preferences;
+  error?: string;
+};
 let queue = Promise.resolve();
-export async function loadWorkspace(): Promise<Workspace> {
-  await mkdir("", { ...opts, recursive: true });
-  for (const name of ["workspace.json", "workspace.backup.json"]) {
-    if (await exists(name, opts)) {
-      try {
-        const data = await readTextFile(name, opts);
-        const w = validateWorkspace(JSON.parse(data));
-        cache = data;
-        return w;
-      } catch {
-        /* try backup */
-      }
-    }
-  }
-  if (
-    (await exists("workspace.json", opts)) ||
-    (await exists("workspace.backup.json", opts))
-  )
-    throw new Error(
-      "Не удалось прочитать рабочее пространство и резервную копию. Исходные файлы сохранены.",
-    );
-  return seedWorkspace();
+export async function loadAppState(): Promise<ProjectSession> {
+  const state = await invoke<ProjectSession>("get_app_state");
+  return {
+    ...state,
+    workspace: state.workspace ? validateWorkspace(state.workspace) : null,
+    preferences: normalizePreferences(state.preferences ?? null),
+  };
 }
-export function persistWorkspace(w: Workspace): Promise<void> {
-  const data = JSON.stringify(w);
+export function persistWorkspace(
+  workspace: Workspace,
+  path: string,
+): Promise<void> {
   const task = queue
     .catch(() => {})
-    .then(async () => {
-      if (cache) await writeTextFile("workspace.backup.json", cache, opts);
-      await writeTextFile("workspace.pending.json", data, opts);
-      await rename("workspace.pending.json", "workspace.json", {
-        oldPathBaseDir: BaseDirectory.AppLocalData,
-        newPathBaseDir: BaseDirectory.AppLocalData,
-      });
-      cache = data;
-    });
+    .then(() =>
+      invoke<void>("save_project", { workspace, expectedPath: path }),
+    );
   queue = task;
   return task;
 }
+export async function flushSaves() {
+  await queue;
+}
+export async function openProject(): Promise<ProjectSession | null> {
+  const path = await open({
+    directory: true,
+    multiple: false,
+    title: "Открыть папку проекта Notarium",
+  });
+  if (!path) return null;
+  await flushSaves();
+  const s = await invoke<ProjectSession>("open_project", { path });
+  return { ...s, workspace: validateWorkspace(s.workspace) };
+}
+export async function createProject(
+  name: string,
+  workspace: Workspace,
+): Promise<ProjectSession | null> {
+  const parent = await open({
+    directory: true,
+    multiple: false,
+    title: "Расположение нового проекта",
+  });
+  if (!parent) return null;
+  await flushSaves();
+  const s = await invoke<ProjectSession>("create_project", {
+    parent,
+    name,
+    workspace: { ...workspace, name },
+  });
+  return { ...s, workspace: validateWorkspace(s.workspace) };
+}
+export async function moveProject(): Promise<{
+  path: string;
+  warning?: string;
+} | null> {
+  const parent = await open({
+    directory: true,
+    multiple: false,
+    title: "Переместить проект в папку",
+  });
+  if (!parent) return null;
+  await flushSaves();
+  return invoke<{ path: string; warning?: string }>("move_project", { parent });
+}
+export const revealProject = () => invoke<void>("reveal_project");
+export const savePreferences = (preferences: Preferences) =>
+  invoke<void>("save_preferences", { preferences });
 export async function exportTextFile(
   name: string,
   data: string,
@@ -70,6 +98,5 @@ export async function openWorkspaceFile(): Promise<Workspace | null> {
     directory: false,
     filters: [{ name: "Notarium", extensions: ["json"] }],
   });
-  if (!path) return null;
-  return validateWorkspace(JSON.parse(await readTextFile(path)));
+  return path ? validateWorkspace(JSON.parse(await readTextFile(path))) : null;
 }
