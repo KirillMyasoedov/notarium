@@ -8,3 +8,5 @@ public/mathlive-fonts/
 public/mathlive-sounds/
 *.tsbuildinfo
 src-tauri/gen/
+native-drawing-results/
+__pycache__/

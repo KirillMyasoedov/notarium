@@ -1,6 +1,6 @@
 [package]
 name = "notarium"
-version = "0.2.0"
+version = "0.2.6"
 description = "Local-first scientific notebook"
 edition = "2021"
 
@@ -15,3 +15,4 @@ tauri-plugin-fs = "2"
 tauri-plugin-single-instance = "2"
 
 serde_json = "1"
+tauri-plugin-window-state = "=2.5.0"

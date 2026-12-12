@@ -12,7 +12,6 @@ import {
   Download,
   Upload,
   Check,
-  Command,
   Maximize2,
   Link2,
   Keyboard,
@@ -58,6 +57,7 @@ import {
   type Preferences,
   type Action,
 } from "./core/preferences";
+import ScaledDocument from "./components/ScaledDocument";
 import DocumentEditor, { type EditorHandle } from "./components/DocumentEditor";
 import ProjectTree from "./components/ProjectTree";
 
@@ -74,6 +74,7 @@ export default function App() {
       normalizePreferences(null),
     ),
     [status, setStatus] = useState(""),
+    [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null),
     [error, setError] = useState(""),
     [saveError, setSaveError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -305,6 +306,19 @@ export default function App() {
     window.addEventListener("pointerdown", click);
     return () => window.removeEventListener("pointerdown", click);
   }, []);
+  const undo = useCallback((redo = false) => {
+    const h = history.current,
+      from = redo ? h.future : h.past,
+      to = redo ? h.past : h.future,
+      w = from.pop();
+    if (w) {
+      to.push(current.current);
+      current.current = w;
+      setWorkspace(w);
+      h.time = 0;
+      refreshHistory((t) => t + 1);
+    }
+  }, []);
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (capture) {
@@ -339,6 +353,34 @@ export default function App() {
         return;
       }
       if (settings || (dialog && dialog.kind !== "commands")) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const key = e.key.toLowerCase();
+      // On Russian layouts the physical Z/Y keys report Cyrillic letters.
+      const undoKey = key === "z" || (key === "я" && e.code === "KeyZ");
+      const redoKey = key === "y" || (key === "н" && e.code === "KeyY");
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        (undoKey || redoKey) &&
+        !dialog &&
+        !target?.closest("input, textarea, select, math-field")
+      ) {
+        // ProseMirror handles its own keyboard events while typing. The canvas
+        // and its toolbar are outside that editable surface.
+        if (
+          target
+            ?.closest("[contenteditable]")
+            ?.getAttribute("contenteditable") === "true" &&
+          (key === "z" || key === "y")
+        )
+          return;
+        e.preventDefault();
+        const redo = redoKey || e.shiftKey;
+        if (target?.closest(".document, .editor-tools") && editor.current)
+          redo ? editor.current.redo() : editor.current.undo();
+        else undo(redo);
+        return;
+      }
       const chord = keyChord(e),
         action = (
           Object.entries(preferences.shortcuts) as [Action, string][]
@@ -365,7 +407,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, [capture, preferences, settings, dialog, addNode]);
+  }, [capture, preferences, settings, dialog, addNode, undo]);
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -414,19 +456,6 @@ export default function App() {
       }
       setProjectMenu(false);
     });
-  const undo = (redo = false) => {
-    const h = history.current,
-      from = redo ? h.future : h.past,
-      to = redo ? h.past : h.future,
-      w = from.pop();
-    if (w) {
-      to.push(current.current);
-      current.current = w;
-      setWorkspace(w);
-      h.time = 0;
-      refreshHistory((t) => t + 1);
-    }
-  };
   const move = (id: string, parentId: string | null) => {
     try {
       commit((w) => moveNode(w, id, parentId));
@@ -522,6 +551,25 @@ export default function App() {
           <h1>Настройки</h1>
         </header>
         <main>
+          <h2>Ввод формул</h2>
+          <label className="completion-setting">
+            <input
+              type="checkbox"
+              checked={preferences.mathCompletion}
+              onChange={(e) =>
+                setPreferences((p) => ({
+                  ...p,
+                  mathCompletion: e.target.checked,
+                }))
+              }
+            />
+            Дополнение названий в формулах
+          </label>
+          <p>
+            Подсказка появляется полупрозрачным текстом после ввода хотя бы
+            половины названия (от двух букв). Tab принимает дополнение, Escape
+            скрывает его.
+          </p>
           <h2>Горячие клавиши</h2>
           <p>
             Нажмите на сочетание и введите новое. Используйте Ctrl (⌘ на macOS)
@@ -690,7 +738,7 @@ export default function App() {
               Настройки
             </button>
             <div className="sidebar-version">
-              NOTARIUM <span>0.2</span>
+              NOTARIUM <span>0.2.6</span>
             </div>
           </div>
         </aside>
@@ -744,30 +792,11 @@ export default function App() {
                 ) : null;
               })}
           </div>
-          <button
-            className="icon-button"
-            title="Команды"
-            aria-label="Команды"
-            onClick={() => {
-              setCommandQuery("");
-              setDialog({ kind: "commands" });
-            }}
-          >
-            <Command size={16} />
-          </button>
-          <button
-            className="icon-button"
-            title="Настройки"
-            aria-label="Настройки"
-            onClick={() => setSettings(true)}
-          >
-            <Settings2 size={16} />
-          </button>
         </header>
         <div className="document-toolbar">
           <div className="breadcrumb">
             <BookOpen size={14} />
-            <span>{workspace.name}</span>
+            <span className="project-name">{workspace.name}</span>
             {path && note && (
               <span className="breadcrumb-current">
                 / {breadcrumb(note.id)}
@@ -851,6 +880,9 @@ export default function App() {
             </div>
           </div>
         </div>
+        {path && note && (
+          <div className="document-tools-host" ref={setToolbarTarget} />
+        )}
         {(error || saveError) && (
           <div className="error-banner">
             <span>{error || saveError}</span>
@@ -909,10 +941,7 @@ export default function App() {
           </div>
         ) : note ? (
           <div ref={scroll} className="editor-scroll">
-            <article
-              className="document"
-              style={{ width: 780, zoom: preferences.zoom / 100 }}
-            >
+            <ScaledDocument scale={preferences.zoom / 100}>
               <div className="note-eyebrow">
                 <span className="document-symbol">
                   <FileText size={22} />
@@ -984,6 +1013,12 @@ export default function App() {
                 key={note.id}
                 ref={editor}
                 content={note.content}
+                toolbarTarget={toolbarTarget}
+                lastColor={preferences.lastTextColor}
+                mathCompletion={preferences.mathCompletion}
+                onColorChange={(lastTextColor) =>
+                  setPreferences((p) => ({ ...p, lastTextColor }))
+                }
                 onChange={(content) =>
                   editNote((n) => ({ ...n, content }), true)
                 }
@@ -1008,7 +1043,7 @@ export default function App() {
                   </div>
                 )}
               </div>
-            </article>
+            </ScaledDocument>
           </div>
         ) : (
           <div className="empty-workspace">

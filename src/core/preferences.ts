@@ -15,15 +15,27 @@ export const actionLabels: Record<Action, string> = {
   drawing: "Вставить рисунок",
   plot: "Вставить график",
 };
-export type Preferences = { zoom: number; shortcuts: Record<Action, string> };
+export type Preferences = {
+  zoom: number;
+  shortcuts: Record<Action, string>;
+  lastTextColor: string;
+  mathCompletion: boolean;
+};
 export const clampZoom = (n: number) =>
   Math.max(25, Math.min(250, Math.round(n)));
 export function normalizePreferences(
   raw: Partial<Preferences> | null,
 ): Preferences {
   return {
+    mathCompletion:
+      typeof raw?.mathCompletion === "boolean" ? raw.mathCompletion : true,
     zoom: clampZoom(Number(raw?.zoom) || 100),
     shortcuts: { ...defaultShortcuts, ...raw?.shortcuts },
+    lastTextColor:
+      typeof raw?.lastTextColor === "string" &&
+      /^#[0-9a-f]{6}$/i.test(raw.lastTextColor)
+        ? raw.lastTextColor
+        : "#000000",
   };
 }
 export function keyChord(

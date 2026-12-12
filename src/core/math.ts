@@ -39,9 +39,9 @@ const functions = new Set([
   "abs",
 ]);
 export const completions = [
-  ...Object.keys(symbols).filter((s) => /^[a-z]/.test(s)),
+  ...Object.keys(symbols).filter((s) => /^[a-zA-Z]+$/.test(s)),
   ...functions,
-  "matrix_3,4",
+  "matrix",
 ];
 export function parseMath(source: string): MathNode {
   const tokens =

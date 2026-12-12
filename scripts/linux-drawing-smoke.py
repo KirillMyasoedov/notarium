@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Linux drawing regression: real X11 pointer input vs captured screen pixels.
+
+Requires an X11 desktop/window manager, python3-gi, Gdk 3, python3-pil and
+libXtst. No SVG/DOM geometry API is used to locate or validate the stroke.
+Each run uses its own project, preferences, D-Bus session and process group.
+"""
+import argparse
+import ctypes as C
+import ctypes.util
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+
+for name in ('GTK_PATH', 'GIO_MODULE_DIR', 'GTK_EXE_PREFIX', 'LD_LIBRARY_PATH', 'LD_PRELOAD'):
+    if '/snap/' in os.environ.get(name, ''):
+        os.environ.pop(name)
+
+import gi
+
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk
+from PIL import Image
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--binary', type=Path, default=Path('src-tauri/target/release/notarium'))
+parser.add_argument('--zooms', type=int, nargs='+', default=[85, 100, 130, 137])
+parser.add_argument('--artifacts', type=Path)
+args = parser.parse_args()
+binary = args.binary.resolve()
+artifacts = args.artifacts or Path(tempfile.mkdtemp(prefix='notarium-pointer-pixels-'))
+artifacts.mkdir(parents=True, exist_ok=True)
+
+x = C.CDLL(ctypes.util.find_library('X11'))
+xt = C.CDLL(ctypes.util.find_library('Xtst'))
+D, U, I = C.c_void_p, C.c_ulong, C.c_int
+x.XOpenDisplay.argtypes = [C.c_char_p]
+x.XOpenDisplay.restype = D
+x.XDefaultRootWindow.argtypes = [D]
+x.XDefaultRootWindow.restype = U
+x.XInternAtom.argtypes = [D, C.c_char_p, I]
+x.XInternAtom.restype = U
+x.XGetWindowProperty.argtypes = [D, U, U, C.c_long, C.c_long, I, U, C.POINTER(U), C.POINTER(I), C.POINTER(U), C.POINTER(U), C.POINTER(C.POINTER(C.c_ubyte))]
+x.XTranslateCoordinates.argtypes = [D, U, U, I, I, C.POINTER(I), C.POINTER(I), C.POINTER(U)]
+x.XGetGeometry.argtypes = [D, U, C.POINTER(U), C.POINTER(I), C.POINTER(I), C.POINTER(C.c_uint), C.POINTER(C.c_uint), C.POINTER(C.c_uint), C.POINTER(C.c_uint)]
+x.XQueryPointer.argtypes = [D, U, C.POINTER(U), C.POINTER(U), C.POINTER(I), C.POINTER(I), C.POINTER(I), C.POINTER(I), C.POINTER(C.c_uint)]
+x.XFree.argtypes = [D]
+x.XFlush.argtypes = [D]
+error_handler = C.CFUNCTYPE(I, D, D)(lambda *_: 0)
+x.XSetErrorHandler.argtypes = [C.CFUNCTYPE(I, D, D)]
+x.XSetErrorHandler(error_handler)
+display = x.XOpenDisplay(None)
+assert display, 'An X11 display with a window manager is required'
+root = x.XDefaultRootWindow(display)
+xt.XTestFakeMotionEvent.argtypes = [D, I, I, I, U]
+xt.XTestFakeButtonEvent.argtypes = [D, C.c_uint, I, U]
+
+
+def atom(name):
+    return x.XInternAtom(display, name.encode(), 0)
+
+
+def prop(window, name):
+    actual, fmt, count, after = U(), I(), U(), U()
+    data = C.POINTER(C.c_ubyte)()
+    x.XGetWindowProperty(display, window, atom(name), 0, 4096, 0, 0, C.byref(actual), C.byref(fmt), C.byref(count), C.byref(after), C.byref(data))
+    if not data:
+        return []
+    result = list(C.cast(data, C.POINTER(U))[:count.value]) if fmt.value == 32 else C.string_at(data, count.value)
+    x.XFree(data)
+    return result
+
+
+class Message(C.Structure):
+    _fields_ = [('type', I), ('serial', U), ('send_event', I), ('display', D), ('window', U), ('message_type', U), ('format', I), ('data', C.c_long * 5)]
+
+
+class Event(C.Union):
+    _fields_ = [('client', Message), ('pad', C.c_long * 24)]
+
+
+x.XSendEvent.argtypes = [D, U, I, C.c_long, C.POINTER(Event)]
+
+
+def activate(window):
+    event = Event()
+    event.client.type, event.client.display, event.client.window = 33, display, window
+    event.client.message_type, event.client.format, event.client.data[0] = atom('_NET_ACTIVE_WINDOW'), 32, 2
+    x.XSendEvent(display, root, 0, (1 << 20) | (1 << 19), C.byref(event))
+    x.XFlush(display)
+    time.sleep(.3)
+
+
+def geometry(window):
+    r, a, b, child = U(), I(), I(), U()
+    width, height, border, depth = (C.c_uint() for _ in range(4))
+    x.XGetGeometry(display, window, C.byref(r), C.byref(a), C.byref(b), C.byref(width), C.byref(height), C.byref(border), C.byref(depth))
+    x.XTranslateCoordinates(display, window, root, 0, 0, C.byref(a), C.byref(b), C.byref(child))
+    return a.value, b.value, width.value, height.value
+
+
+def capture(window, path):
+    left, top, width, height = geometry(window)
+    pix = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), left, top, width, height)
+    assert pix, 'Could not capture the application window'
+    pix.savev(str(path), 'png', [], [])
+    return Image.open(path).convert('RGB')
+
+
+def motion(window, px, py):
+    left, top, _, _ = geometry(window)
+    xt.XTestFakeMotionEvent(display, -1, round(left + px), round(top + py), 0)
+    x.XFlush(display)
+    r, child, rx, ry, lx, ly, mask = U(), U(), I(), I(), I(), I(), C.c_uint()
+    x.XQueryPointer(display, root, C.byref(r), C.byref(child), C.byref(rx), C.byref(ry), C.byref(lx), C.byref(ly), C.byref(mask))
+    actual = [rx.value - left, ry.value - top]
+    assert abs(actual[0] - px) <= 1 and abs(actual[1] - py) <= 1, 'X11 pointer injection did not reach the requested position'
+    return actual
+
+
+def button(number, down):
+    xt.XTestFakeButtonEvent(display, number, down, 0)
+    x.XFlush(display)
+
+
+def wait(predicate, seconds=90):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(.2)
+    raise AssertionError('Timed out waiting for the application/window manager')
+
+
+def purple(rgb):
+    return all(abs(a - b) <= 12 for a, b in zip(rgb, (92, 99, 223)))
+
+
+def palette_row(image):
+    pixels = image.load()
+    counts = [(sum(purple(pixels[x, y]) for x in range(600, min(1250, image.width))), y) for y in range(180, image.height - 35)]
+    count, row = max(counts)
+    return row if count >= 6 else None
+
+
+def run(zoom):
+    profile = artifacts / str(zoom)
+    project = profile / 'project'
+    (project / '.notarium').mkdir(parents=True)
+    note = {'id': 'note', 'title': 'Drawing check', 'parentId': None, 'tags': [], 'updated': '2026-01-01T00:00:00Z', 'content': {'type': 'doc', 'content': [{'type': 'drawingObject', 'attrs': {'data': {'id': 'drawing', 'type': 'drawing', 'shapes': []}}}, {'type': 'paragraph'}]}}
+    workspace = {'version': 2, 'name': 'Pointer check', 'notes': [note], 'folders': [], 'activeId': 'note', 'tabs': ['note']}
+    note_path = project / 'Drawing check.notarium.json'
+    note_path.write_text(json.dumps(note))
+    (project / '.notarium/workspace.json').write_text(json.dumps(workspace))
+    app = profile / 'data/dev.notarium.desktop'
+    app.mkdir(parents=True)
+    (app / 'project-location.json').write_text(json.dumps({'path': str(project.resolve())}))
+    preferences = app / 'preferences.json'
+    preferences.write_text(json.dumps({'zoom': zoom}))
+    config = profile / 'config/dev.notarium.desktop'
+    config.mkdir(parents=True)
+    (config / '.window-state.json').write_text(json.dumps({'main': {'width': 1300, 'height': 900, 'x': 30, 'y': 40, 'prev_x': 30, 'prev_y': 40, 'maximized': False, 'visible': True, 'decorated': True, 'fullscreen': False}}))
+    old = {tuple(prop(w, '_NET_WM_PID')) for w in prop(root, '_NET_CLIENT_LIST')}
+    env = dict(os.environ, XDG_DATA_HOME=str((profile / 'data').resolve()), XDG_CONFIG_HOME=str((profile / 'config').resolve()), XDG_CACHE_HOME=str((profile / 'cache').resolve()), WEBKIT_DISABLE_DMABUF_RENDERER='1')
+    with (profile / 'application.log').open('w') as log:
+        process = subprocess.Popen(['dbus-run-session', '--', str(binary)], env=env, stdout=log, stderr=log, start_new_session=True)
+        try:
+            def find_window():
+                assert process.poll() is None, (profile / 'application.log').read_text()
+                return next((w for w in prop(root, '_NET_CLIENT_LIST') if tuple(prop(w, '_NET_WM_PID')) not in old and b'Notarium' in prop(w, '_NET_WM_NAME')), None)
+            window = wait(find_window)
+            wait(lambda: 'mathCompletion' in json.loads(preferences.read_text()))
+            activate(window)
+            time.sleep(.5)
+            for _ in range(25):
+                image = capture(window, profile / 'before.png')
+                row = palette_row(image)
+                if row is not None and 260 <= row <= 650:
+                    break
+                motion(window, 1100, 650)
+                wheel = 4 if row is not None and row < 260 else 5
+                button(wheel, 1)
+                button(wheel, 0)
+                time.sleep(.2)
+            else:
+                raise AssertionError('Drawing toolbar not visible; see before.png')
+            before_pixels = image.load()
+            initial_shape_count = len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes'])
+            start, end = (520, row + 50), (620, row + 90)
+            trace = [motion(window, *start)]
+            button(1, 1)
+            for step in range(1, 21):
+                trace.append(motion(window, start[0] + (end[0] - start[0]) * step / 20, start[1] + (end[1] - start[1]) * step / 20))
+                time.sleep(.025)
+            button(1, 0)
+            (profile / 'input.json').write_text(json.dumps({'zoom': zoom, 'window': geometry(window), 'expected': [*start, *end], 'physicalPointerTrace': trace}, indent=2))
+            wait(lambda: len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes']) > initial_shape_count)
+            time.sleep(.3)
+            image = capture(window, profile / 'after.png')
+            pixels = image.load()
+            stroke = [(x, y) for y in range(row + 40, image.height - 35) for x in range(350, min(1280, image.width)) if purple(pixels[x, y]) and not purple(before_pixels[x, y])]
+            assert stroke, f'No rendered stroke at zoom {zoom}; see {profile}/after.png'
+            bounds = [min(x for x, _ in stroke), min(y for _, y in stroke), max(x for x, _ in stroke), max(y for _, y in stroke)]
+            expected = [*start, *end]
+            error = max(abs(a - b) for a, b in zip(bounds, expected))
+            result = {'zoom': zoom, 'expected': expected, 'rendered': bounds, 'maxErrorPixels': error}
+            (profile / 'result.json').write_text(json.dumps(result, indent=2))
+            print(json.dumps(result), flush=True)
+            assert error <= 5, f'Cursor/stroke offset {error}px; artifacts: {profile}'
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=10)
+
+
+print('Native drawing pixel artifacts:', artifacts.resolve(), flush=True)
+for zoom in args.zooms:
+    run(zoom)
+print('PASS: real pointer input and captured stroke pixels agree', flush=True)

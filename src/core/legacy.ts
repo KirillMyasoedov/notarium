@@ -6,6 +6,7 @@ export type Shape = {
   color: string;
   width: number;
   text?: string;
+  fontSize?: number;
 };
 export type Block = { id: string } & (
   | { type: "text"; html: string }

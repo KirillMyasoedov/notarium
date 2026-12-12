@@ -282,26 +282,44 @@ fn remember(app: &tauri::AppHandle, root: &Path) -> Result<()> {
         &serde_json::to_vec(&json!({"path":root})).map_err(err)?,
     )
 }
+// A null remembered path means home; do not restore legacy data again.
+fn restore_project(dir: &Path) -> Result<Option<(Project, Value)>> {
+    let pointer = dir.join("project-location.json");
+    if !pointer.exists() {
+        return Ok(None);
+    }
+    let location = read_json(&pointer)?;
+    let Some(path) = location["path"].as_str() else {
+        return Ok(Some((Project::default(), Value::Null)));
+    };
+    match fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            atomic_write(&pointer, br#"{"path":null}"#)?;
+            Ok(Some((Project::default(), Value::Null)))
+        }
+        Err(e) => Err(format!("Не удалось открыть {}: {}", path, e)),
+        Ok(_) => open_internal(Path::new(path))
+            .map(Some)
+            .map_err(|e| format!("Не удалось открыть {}: {}", path, e)),
+    }
+}
 #[tauri::command]
 pub fn get_app_state(app: tauri::AppHandle, state: State<ProjectState>) -> Result<Value> {
     let dir = app_dir(&app)?;
     let preferences = read_json(&dir.join("preferences.json")).unwrap_or(json!({}));
     let mut project = state.0.lock().map_err(err)?;
-    if let Ok(location) = read_json(&dir.join("project-location.json")) {
-        if let Some(p) = location["path"].as_str() {
-            match open_internal(Path::new(p)) {
-                Ok((opened, w)) => {
-                    let path = opened.root.clone();
-                    *project = opened;
-                    return Ok(json!({"workspace":w,"path":path,"preferences":preferences}));
-                }
-                Err(e) => {
-                    return Ok(
-                        json!({"workspace":null,"path":null,"preferences":preferences,"error":format!("Не удалось открыть {}: {}",p,e)}),
-                    )
-                }
-            }
+    match restore_project(&dir) {
+        Ok(Some((opened, workspace))) => {
+            let path = opened.root.clone();
+            *project = opened;
+            return Ok(json!({"workspace":workspace,"path":path,"preferences":preferences}));
         }
+        Err(error) => {
+            return Ok(
+                json!({"workspace":null,"path":null,"preferences":preferences,"error":error}),
+            )
+        }
+        Ok(None) => {}
     }
     let legacy = read_json(&dir.join("workspace.json"))
         .or_else(|_| read_json(&dir.join("workspace.backup.json")));
@@ -531,6 +549,47 @@ mod tests {
         ));
         fs::create_dir(&p).unwrap();
         p
+    }
+    #[test]
+    fn deleted_project_returns_home_and_stays_home() {
+        let dir = temporary();
+        let missing = dir.join("deleted-project");
+        atomic_write(
+            &dir.join("project-location.json"),
+            &serde_json::to_vec(&json!({"path":missing})).unwrap(),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let (project, workspace) = restore_project(&dir).unwrap().unwrap();
+            assert!(project.root.is_none());
+            assert!(workspace.is_null());
+        }
+        assert!(read_json(&dir.join("project-location.json")).unwrap()["path"].is_null());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn only_a_first_launch_can_restore_legacy_data() {
+        let dir = temporary();
+        assert!(restore_project(&dir).unwrap().is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn existing_broken_project_is_not_silently_discarded() {
+        let dir = temporary();
+        let root = dir.join("project");
+        fs::create_dir_all(root.join(".notarium")).unwrap();
+        fs::write(root.join(".notarium/workspace.json"), b"invalid").unwrap();
+        atomic_write(
+            &dir.join("project-location.json"),
+            &serde_json::to_vec(&json!({"path":root})).unwrap(),
+        )
+        .unwrap();
+        assert!(restore_project(&dir).is_err());
+        assert_eq!(
+            read_json(&dir.join("project-location.json")).unwrap()["path"],
+            json!(root)
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn portable_names() {

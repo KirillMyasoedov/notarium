@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import katex from "katex";
 import { MathfieldElement } from "mathlive";
-import {
-  completions,
-  mathLatex,
-  matrixLatex,
-  matrixSize,
-  resizeMatrix,
-} from "../core/math";
+import { mathLatex, matrixLatex, matrixSize, resizeMatrix } from "../core/math";
+import MathSourceInput from "./MathSourceInput";
 import type { Block } from "../core/model";
 import { exportTextFile } from "../core/storage";
 
@@ -138,30 +133,22 @@ export default function MathBlock({
           </div>
           <div className="source-line">
             <span>ƒ</span>
-            <input
-              aria-label="Исходник формулы"
-              placeholder="Например: y = {a+b}/x"
+            <MathSourceInput
               value={block.source}
-              list="math-completions"
-              onChange={(e) => {
-                const s = matrixSize(e.target.value);
+              onChange={(source) => {
+                const size = matrixSize(source);
                 onChange({
                   ...block,
-                  source: e.target.value,
+                  source,
                   latex: undefined,
-                  cells: s
-                    ? resizeMatrix(block.cells ?? [], ...s)
+                  cells: size
+                    ? resizeMatrix(block.cells ?? [], ...size)
                     : block.cells,
                 });
               }}
             />
             <span className="hint">двойной клик → визуально</span>
           </div>
-          <datalist id="math-completions">
-            {completions.map((s) => (
-              <option key={s} value={s} />
-            ))}
-          </datalist>
         </>
       )}
     </div>

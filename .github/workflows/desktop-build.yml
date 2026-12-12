@@ -28,13 +28,28 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev desktop-file-utils
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev desktop-file-utils python3-gi python3-pil gir1.2-gtk-3.0 xvfb openbox libxtst6
       - run: npm ci
       - run: npm test
       - name: Native filesystem tests
         run: cargo test --release --manifest-path src-tauri/Cargo.toml --locked
       - name: Build native installer
         run: npm run build -- --ci -- --locked
+      - name: Linux drawing pixels regression (native WebKit)
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1200x24" sh -c 'openbox >/tmp/notarium-window-manager.log 2>&1 & exec /usr/bin/python3 scripts/linux-drawing-smoke.py --artifacts native-drawing-results'
+      - name: Drawing regression evidence
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-drawing-results
+          path: |
+            native-drawing-results/**/*.png
+            native-drawing-results/**/result.json
+            native-drawing-results/**/input.json
+            native-drawing-results/**/application.log
+          if-no-files-found: ignore
       - name: Windows installation and launch check
         if: runner.os == 'Windows'
         shell: pwsh
