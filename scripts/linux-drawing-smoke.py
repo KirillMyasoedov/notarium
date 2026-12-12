@@ -40,6 +40,8 @@ xt = C.CDLL(ctypes.util.find_library('Xtst'))
 D, U, I = C.c_void_p, C.c_ulong, C.c_int
 x.XOpenDisplay.argtypes = [C.c_char_p]
 x.XOpenDisplay.restype = D
+x.XDefaultScreen.argtypes = [D]
+x.XDefaultScreen.restype = I
 x.XDefaultRootWindow.argtypes = [D]
 x.XDefaultRootWindow.restype = U
 x.XInternAtom.argtypes = [D, C.c_char_p, I]
@@ -50,14 +52,18 @@ x.XGetGeometry.argtypes = [D, U, C.POINTER(U), C.POINTER(I), C.POINTER(I), C.POI
 x.XQueryPointer.argtypes = [D, U, C.POINTER(U), C.POINTER(U), C.POINTER(I), C.POINTER(I), C.POINTER(I), C.POINTER(I), C.POINTER(C.c_uint)]
 x.XFree.argtypes = [D]
 x.XFlush.argtypes = [D]
+x.XSync.argtypes = [D, I]
 error_handler = C.CFUNCTYPE(I, D, D)(lambda *_: 0)
 x.XSetErrorHandler.argtypes = [C.CFUNCTYPE(I, D, D)]
 x.XSetErrorHandler(error_handler)
 display = x.XOpenDisplay(None)
 assert display, 'An X11 display with a window manager is required'
 root = x.XDefaultRootWindow(display)
+screen = x.XDefaultScreen(display)
 xt.XTestFakeMotionEvent.argtypes = [D, I, I, I, U]
+xt.XTestFakeMotionEvent.restype = I
 xt.XTestFakeButtonEvent.argtypes = [D, C.c_uint, I, U]
+xt.XTestFakeButtonEvent.restype = I
 
 
 def atom(name):
@@ -112,19 +118,41 @@ def capture(window, path):
 
 
 def motion(window, px, py):
-    left, top, _, _ = geometry(window)
-    xt.XTestFakeMotionEvent(display, -1, round(left + px), round(top + py), 0)
-    x.XFlush(display)
     r, child, rx, ry, lx, ly, mask = U(), U(), I(), I(), I(), I(), C.c_uint()
-    x.XQueryPointer(display, root, C.byref(r), C.byref(child), C.byref(rx), C.byref(ry), C.byref(lx), C.byref(ly), C.byref(mask))
-    actual = [rx.value - left, ry.value - top]
-    assert abs(actual[0] - px) <= 1 and abs(actual[1] - py) <= 1, 'X11 pointer injection did not reach the requested position'
-    return actual
+    requested = [px, py]
+    actual = None
+    # XTest queues input. A single query may still observe the previous
+    # position. Confirm each step before sending the next one.
+    for _ in range(3):
+        left, top, _, _ = geometry(window)
+        destination = [round(left + px), round(top + py)]
+        if not xt.XTestFakeMotionEvent(display, screen, *destination, 0):
+            raise RuntimeError(f'XTest rejected motion to root coordinates {destination}')
+        x.XSync(display, 0)
+        deadline = time.monotonic() + .15
+        while True:
+            on_screen = x.XQueryPointer(
+                display, root, C.byref(r), C.byref(child), C.byref(rx),
+                C.byref(ry), C.byref(lx), C.byref(ly), C.byref(mask),
+            )
+            if on_screen:
+                actual = [rx.value - left, ry.value - top]
+                if all(abs(a - b) <= 1 for a, b in zip(actual, requested)):
+                    return actual
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(.01)
+    raise AssertionError(
+        f'X11 pointer injection did not reach window position {requested}: '
+        f'last position {actual}, destination on screen {screen} {destination}, '
+        f'window geometry {geometry(window)}'
+    )
 
 
 def button(number, down):
-    xt.XTestFakeButtonEvent(display, number, down, 0)
-    x.XFlush(display)
+    if not xt.XTestFakeButtonEvent(display, number, down, 0):
+        raise RuntimeError(f'XTest rejected button {number} (pressed={bool(down)})')
+    x.XSync(display, 0)
 
 
 def wait(predicate, seconds=90):
@@ -146,6 +174,19 @@ def palette_row(image):
     counts = [(sum(purple(pixels[x, y]) for x in range(600, min(1250, image.width))), y) for y in range(180, image.height - 35)]
     count, row = max(counts)
     return row if count >= 6 else None
+
+
+def canvas_top(image, toolbar_row, start_x, end_x):
+    # Read the horizontal border below the toolbar from the screenshot.
+    # It stays below all controls even when the toolbar wraps at higher zoom.
+    pixels = image.load()
+    for y in range(toolbar_row + 10, min(toolbar_row + 125, image.height - 100)):
+        if all(
+            all(abs(channel - border) <= 9 for channel, border in zip(pixels[x, y], (239, 240, 246)))
+            for x in range(start_x, end_x + 1, 10)
+        ):
+            return y
+    return None
 
 
 def run(zoom):
@@ -177,10 +218,12 @@ def run(zoom):
             wait(lambda: 'mathCompletion' in json.loads(preferences.read_text()))
             activate(window)
             time.sleep(.5)
+            start_x, end_x = 520, 620
             for _ in range(25):
                 image = capture(window, profile / 'before.png')
                 row = palette_row(image)
-                if row is not None and 260 <= row <= 650:
+                top = canvas_top(image, row, start_x, end_x) if row is not None else None
+                if row is not None and top is not None and row >= 260:
                     break
                 motion(window, 1100, 650)
                 wheel = 4 if row is not None and row < 260 else 5
@@ -188,22 +231,31 @@ def run(zoom):
                 button(wheel, 0)
                 time.sleep(.2)
             else:
-                raise AssertionError('Drawing toolbar not visible; see before.png')
+                raise AssertionError('Drawing canvas not visible; see before.png')
             before_pixels = image.load()
             initial_shape_count = len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes'])
-            start, end = (520, row + 50), (620, row + 90)
+            start, end = (start_x, top + 22), (end_x, top + 62)
             trace = [motion(window, *start)]
             button(1, 1)
-            for step in range(1, 21):
-                trace.append(motion(window, start[0] + (end[0] - start[0]) * step / 20, start[1] + (end[1] - start[1]) * step / 20))
-                time.sleep(.025)
-            button(1, 0)
-            (profile / 'input.json').write_text(json.dumps({'zoom': zoom, 'window': geometry(window), 'expected': [*start, *end], 'physicalPointerTrace': trace}, indent=2))
+            try:
+                for step in range(1, 21):
+                    px = start[0] + (end[0] - start[0]) * step / 20
+                    py = start[1] + (end[1] - start[1]) * step / 20
+                    trace.append(motion(window, px, py))
+                    time.sleep(.025)
+            finally:
+                button(1, 0)
+                (profile / 'input.json').write_text(json.dumps({
+                    'zoom': zoom,
+                    'window': geometry(window),
+                    'expected': [*start, *end],
+                    'physicalPointerTrace': trace,
+                }, indent=2))
             wait(lambda: len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes']) > initial_shape_count)
             time.sleep(.3)
             image = capture(window, profile / 'after.png')
             pixels = image.load()
-            stroke = [(x, y) for y in range(row + 40, image.height - 35) for x in range(350, min(1280, image.width)) if purple(pixels[x, y]) and not purple(before_pixels[x, y])]
+            stroke = [(x, y) for y in range(top + 1, image.height - 35) for x in range(350, min(1280, image.width)) if purple(pixels[x, y]) and not purple(before_pixels[x, y])]
             assert stroke, f'No rendered stroke at zoom {zoom}; see {profile}/after.png'
             bounds = [min(x for x, _ in stroke), min(y for _, y in stroke), max(x for x, _ in stroke), max(y for _, y in stroke)]
             expected = [*start, *end]
