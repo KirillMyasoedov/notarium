@@ -264,6 +264,18 @@ const DocumentEditor = forwardRef<
           class: "prose continuous-editor",
           "aria-label": "Текст конспекта",
         },
+        handleDOMEvents: {
+          // A toolbar click can target an SVG path. Tiptap's node view only
+          // recognises the button itself and otherwise handles it as a click
+          // in the document, which may move and scroll the text selection.
+          mousedown: (_view, event) =>
+            event.target instanceof Element &&
+            Boolean(
+              event.target.closest(
+                ".drawing-toolbar, .drawing-block .block-caption",
+              ),
+            ),
+        },
         handleClick: (_v, _p, e) => {
           const a = (e.target as HTMLElement).closest("a");
           if (a?.getAttribute("href")?.startsWith("notarium:")) {

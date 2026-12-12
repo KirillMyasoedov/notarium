@@ -272,6 +272,13 @@ export default function DrawingBlock({
     ["text", Type, "Подпись"],
     ["eraser", Eraser, "Ластик"],
   ];
+  const focusControl = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !(event.target instanceof Element)) return;
+    const button = event.target.closest("button");
+    if (!button) return;
+    event.preventDefault();
+    button.focus({ preventScroll: true });
+  };
   return (
     <div
       className="drawing-block"
@@ -281,7 +288,7 @@ export default function DrawingBlock({
         if (!e.currentTarget.contains(e.relatedTarget)) saveText();
       }}
     >
-      <div className="block-caption">
+      <div className="block-caption" onMouseDown={focusControl}>
         <span>РИСУНОК</span>
         <button
           onClick={() => {
@@ -300,7 +307,7 @@ export default function DrawingBlock({
           <Download size={14} /> SVG
         </button>
       </div>
-      <div className="drawing-toolbar">
+      <div className="drawing-toolbar" onMouseDown={focusControl}>
         {tools.map(([t, Icon, title]) => (
           <button
             key={t}

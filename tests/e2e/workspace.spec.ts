@@ -810,3 +810,56 @@ test("drawing text is entered in a dragged rectangle and drawing shortcuts undo 
   await expect(label).toHaveCSS("font-size", "28px");
   expect(dialogs).toEqual([]);
 });
+
+test("drawing controls keep a scrolled canvas in view", async ({ page }) => {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByLabel("Название документа")).toBeVisible();
+  await page.evaluate(() => {
+    const app = JSON.parse(sessionStorage.getItem("test.app")!);
+    const note = app.workspace.notes.find(
+      (n: { id: string }) => n.id === app.workspace.activeId,
+    );
+    note.content = {
+      type: "doc",
+      content: [
+        ...Array.from({ length: 60 }, (_, i) => ({
+          type: "paragraph",
+          content: [{ type: "text", text: `Строка ${i + 1}` }],
+        })),
+        {
+          type: "drawingObject",
+          attrs: { data: { id: "drawing", type: "drawing", shapes: [] } },
+        },
+        { type: "paragraph" },
+      ],
+    };
+    app.preferences.zoom = 130;
+    sessionStorage.setItem("test.app", JSON.stringify(app));
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const scroll = page.locator(".editor-scroll");
+  const canvas = page.getByLabel("Полотно для рисования");
+  const select = page.getByRole("button", { name: "Выбрать и переместить" });
+  await select.scrollIntoViewIfNeeded();
+  await scroll.evaluate((el) => {
+    el.scrollTop += 35;
+  });
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + 70, box.y + 35);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 140, box.y + 70, { steps: 6 });
+  await page.mouse.up();
+  await expect(canvas.locator("polyline")).toHaveCount(1);
+
+  const before = await scroll.evaluate((el) => el.scrollTop);
+  expect(before).toBeGreaterThan(500);
+  // A real click on the SVG child used to enter ProseMirror's mouse handler.
+  await select.locator("svg").click();
+  await expect(select).toHaveClass(/active/);
+  await expect(select).toBeFocused();
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBeCloseTo(before, 0);
+  await page.getByRole("button", { name: "Карандаш", exact: true }).click();
+  await page.getByLabel("Толщина линии").selectOption("5");
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBeCloseTo(before, 0);
+  await expect(canvas.locator("polyline")).toHaveCount(1);
+});
