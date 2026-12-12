@@ -1,6 +1,6 @@
 [package]
 name = "notarium"
-version = "0.2.7"
+version = "0.2.11"
 description = "Local-first scientific notebook"
 edition = "2021"
 

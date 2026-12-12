@@ -859,7 +859,140 @@ test("drawing controls keep a scrolled canvas in view", async ({ page }) => {
   await expect(select).toBeFocused();
   expect(await scroll.evaluate((el) => el.scrollTop)).toBeCloseTo(before, 0);
   await page.getByRole("button", { name: "Карандаш", exact: true }).click();
-  await page.getByLabel("Толщина линии").selectOption("5");
+  await page.getByLabel("Толщина линии").fill("5");
   expect(await scroll.evaluate((el) => el.scrollTop)).toBeCloseTo(before, 0);
   await expect(canvas.locator("polyline")).toHaveCount(1);
+});
+
+test("eraser cuts gaps in thin strokes and undoes an entire pass together", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1500, height: 1100 });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByLabel("Название документа")).toBeVisible();
+  await page.keyboard.press("Control+n");
+  await expect(page.getByLabel("Название документа")).toHaveValue(
+    "Без названия",
+  );
+  await page.locator(".continuous-editor").click();
+  await page
+    .getByRole("button", { name: "Вставить рисунок", exact: true })
+    .click();
+  await page.getByLabel("Масштаб документа").fill("130");
+  await page.getByLabel("Толщина линии").fill("1.5");
+  const canvas = page.getByLabel("Полотно для рисования");
+  await canvas.scrollIntoViewIfNeeded();
+  const box = (await canvas.boundingBox())!;
+  const move = (x: number, y: number) => page.mouse.move(box.x + x, box.y + y);
+  async function drag(x: number, y: number, endX: number, endY: number) {
+    await move(x, y);
+    await page.mouse.down();
+    await move(endX, endY);
+    await page.mouse.up();
+  }
+  await drag(90, 45, 90, 135);
+  await drag(150, 45, 150, 135);
+  await drag(215, 45, 215, 135);
+  const strokes = canvas.locator("[data-drawing-shape] > polyline");
+  await expect(strokes).toHaveCount(3);
+  await page.getByRole("button", { name: "Ластик", exact: true }).click();
+
+  const size = page.getByRole("slider", { name: "Размер ластика" });
+  await expect(size).toHaveValue("14");
+  const cursor = canvas.locator("[data-eraser-cursor]");
+  const gap = () =>
+    strokes.evaluateAll((lines) => {
+      const first = (lines[2] as SVGPolylineElement).points;
+      const last = (lines[3] as SVGPolylineElement).points;
+      return last.getItem(0).y - first.getItem(first.numberOfItems - 1).y;
+    });
+  await size.fill("8");
+  await move(215, 90);
+  await expect(cursor).toHaveAttribute("r", "4");
+  await page.mouse.click(box.x + 215, box.y + 90);
+  await expect(strokes).toHaveCount(4);
+  const narrowGap = await gap();
+  await page.keyboard.press("Control+z");
+  await expect(strokes).toHaveCount(3);
+
+  await size.fill("34");
+  await move(215, 90);
+  await expect(cursor).toHaveAttribute("r", "17");
+  await page.mouse.click(box.x + 215, box.y + 90);
+  await expect(strokes).toHaveCount(4);
+  expect(await gap()).toBeGreaterThan(narrowGap + 20);
+  await size.fill("14");
+  // Cross the other two in one move.
+  await drag(55, 90, 185, 90);
+  await expect(strokes).toHaveCount(6);
+  const fragments = await strokes.evaluateAll((lines) =>
+    lines.map((line) => {
+      const points = (line as SVGPolylineElement).points;
+      return [points.getItem(0).y, points.getItem(points.numberOfItems - 1).y];
+    }),
+  );
+  for (let i = 0; i < fragments.length; i += 2) {
+    expect(fragments[i][1]).toBeLessThan(fragments[i + 1][0]);
+    expect(fragments[i][0]).toBeLessThan(fragments[i][1]);
+    expect(fragments[i + 1][0]).toBeLessThan(fragments[i + 1][1]);
+  }
+  await page.keyboard.press("Control+z");
+  await expect(strokes).toHaveCount(4);
+  await page.keyboard.press("Control+z");
+  await expect(strokes).toHaveCount(3);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(strokes).toHaveCount(4);
+  await page.getByRole("button", { name: "Карандаш", exact: true }).click();
+  await expect(size).toHaveCount(0);
+  await expect(cursor).toHaveCount(0);
+});
+
+test("the thickness slider sets new pencil strokes and figure outlines", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 980 });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByLabel("Название документа")).toBeVisible();
+  await page.keyboard.press("Control+n");
+  await expect(page.getByLabel("Название документа")).toHaveValue(
+    "Без названия",
+  );
+  await page.locator(".continuous-editor").click();
+  await page
+    .getByRole("button", { name: "Вставить рисунок", exact: true })
+    .click();
+  const canvas = page.getByLabel("Полотно для рисования");
+  await canvas.scrollIntoViewIfNeeded();
+  const thickness = page.getByRole("slider", { name: "Толщина линии" });
+  await expect(thickness).toHaveValue("2.5");
+  const cases = [
+    { tool: "Карандаш", tag: "polyline", width: "0.5" },
+    { tool: "Прямоугольник", tag: "rect", width: "6.5" },
+    { tool: "Эллипс", tag: "ellipse", width: "13" },
+    { tool: "Стрелка", tag: "line", width: "24" },
+  ];
+  for (const [index, { tool, tag, width }] of cases.entries()) {
+    await page.getByRole("button", { name: tool, exact: true }).click();
+    await thickness.fill(width);
+    const box = (await canvas.boundingBox())!;
+    const x = box.x + 45 + index * 110;
+    await page.mouse.move(x, box.y + 45);
+    await page.mouse.down();
+    await page.mouse.move(x + 70, box.y + 110, { steps: 4 });
+    await page.mouse.up();
+    await expect(
+      canvas.locator(`[data-drawing-shape] > ${tag}`),
+    ).toHaveAttribute("stroke-width", width);
+  }
+  await expect
+    .poll(async () =>
+      JSON.stringify((await nativeApp(page)).workspace.notes.at(-1).content),
+    )
+    .toContain('"width":24');
+  await page.reload({ waitUntil: "domcontentloaded" });
+  for (const { tag, width } of cases) {
+    await expect(
+      canvas.locator(`[data-drawing-shape] > ${tag}`),
+    ).toHaveAttribute("stroke-width", width);
+  }
 });

@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { cloneElement, useId, useRef, useState } from "react";
 import {
   MousePointer2,
   Pencil,
@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { uid, type Shape, type Point, type Block } from "../core/model";
+import { eraseStroke } from "../core/eraseStroke";
 import { exportTextFile } from "../core/storage";
 type Tool = Shape["kind"] | "select" | "eraser";
 const textBox = (shape: Shape) => {
@@ -27,11 +28,13 @@ export function ShapeView({
   shape: s,
   marker,
   selected = false,
+  eraserSize = 0,
   onPointerDown,
 }: {
   shape: Shape;
   marker: string;
   selected?: boolean;
+  eraserSize?: number;
   onPointerDown?: (e: React.PointerEvent) => void;
 }) {
   const a = s.points[0],
@@ -43,67 +46,80 @@ export function ShapeView({
     strokeLinecap: "round" as const,
     strokeLinejoin: "round" as const,
   };
+  const geometry =
+    s.kind === "pen" ? (
+      <polyline
+        {...props}
+        points={s.points.map((p) => `${p.x},${p.y}`).join(" ")}
+      />
+    ) : s.kind === "rect" ? (
+      <rect
+        {...props}
+        x={Math.min(a.x, b.x)}
+        y={Math.min(a.y, b.y)}
+        width={Math.abs(b.x - a.x)}
+        height={Math.abs(b.y - a.y)}
+        rx="4"
+        fill={`${s.color}0c`}
+      />
+    ) : s.kind === "ellipse" ? (
+      <ellipse
+        {...props}
+        cx={(a.x + b.x) / 2}
+        cy={(a.y + b.y) / 2}
+        rx={Math.abs(b.x - a.x) / 2}
+        ry={Math.abs(b.y - a.y) / 2}
+      />
+    ) : s.kind === "arrow" ? (
+      <line
+        {...props}
+        x1={a.x}
+        y1={a.y}
+        x2={b.x}
+        y2={b.y}
+        markerEnd={`url(#${marker})`}
+      />
+    ) : s.points.length > 1 ? (
+      <foreignObject {...textBox(s)}>
+        <div
+          style={{
+            color: s.color,
+            font: `${s.fontSize ?? 20}px/1.25 sans-serif`,
+            whiteSpace: "pre-wrap",
+            overflowWrap: "anywhere",
+            margin: 0,
+          }}
+        >
+          {s.text}
+        </div>
+      </foreignObject>
+    ) : (
+      <text
+        x={a.x}
+        y={a.y}
+        fill={s.color}
+        fontSize={s.fontSize ?? 20}
+        fontFamily="inherit"
+      >
+        {s.text}
+      </text>
+    );
   return (
     <g
+      data-drawing-shape={s.id}
       onPointerDown={onPointerDown}
       className={selected ? "selected-shape" : ""}
     >
-      {s.kind === "pen" ? (
-        <polyline
-          {...props}
-          points={s.points.map((p) => `${p.x},${p.y}`).join(" ")}
-        />
-      ) : s.kind === "rect" ? (
-        <rect
-          {...props}
-          x={Math.min(a.x, b.x)}
-          y={Math.min(a.y, b.y)}
-          width={Math.abs(b.x - a.x)}
-          height={Math.abs(b.y - a.y)}
-          rx="4"
-          fill={`${s.color}0c`}
-        />
-      ) : s.kind === "ellipse" ? (
-        <ellipse
-          {...props}
-          cx={(a.x + b.x) / 2}
-          cy={(a.y + b.y) / 2}
-          rx={Math.abs(b.x - a.x) / 2}
-          ry={Math.abs(b.y - a.y) / 2}
-        />
-      ) : s.kind === "arrow" ? (
-        <line
-          {...props}
-          x1={a.x}
-          y1={a.y}
-          x2={b.x}
-          y2={b.y}
-          markerEnd={`url(#${marker})`}
-        />
-      ) : s.points.length > 1 ? (
-        <foreignObject {...textBox(s)}>
-          <div
-            style={{
-              color: s.color,
-              font: `${s.fontSize ?? 20}px/1.25 sans-serif`,
-              whiteSpace: "pre-wrap",
-              overflowWrap: "anywhere",
-              margin: 0,
-            }}
-          >
-            {s.text}
-          </div>
-        </foreignObject>
-      ) : (
-        <text
-          x={a.x}
-          y={a.y}
-          fill={s.color}
-          fontSize={s.fontSize ?? 20}
-          fontFamily="inherit"
-        >
-          {s.text}
-        </text>
+      {geometry}
+      {eraserSize > 0 && (s.kind === "rect" || s.kind === "ellipse") && (
+        <g data-eraser-hit="">
+          {cloneElement(geometry, {
+            stroke: "transparent",
+            strokeWidth: s.width + eraserSize,
+            fill: "none",
+            pointerEvents: "stroke",
+          })}
+        </g>
       )}
       {selected && (
         <rect
@@ -144,6 +160,8 @@ export default function DrawingBlock({
     [selected, setSelected] = useState<string | null>(null),
     [draft, setDraft] = useState<Shape | null>(null);
   const [fontSize, setFontSize] = useState(20);
+  const [eraserSize, setEraserSize] = useState(14);
+  const [eraserPosition, setEraserPosition] = useState<Point | null>(null);
   const [textDraft, setTextDraft] = useState<Shape | null>(null);
   const drawing = useRef<HTMLDivElement>(null);
   const selectedText = block.shapes.find(
@@ -164,6 +182,73 @@ export default function DrawingBlock({
       moving: boolean;
       current: Shape;
     } | null>(null);
+  const [erasedPreview, setErasedPreview] = useState<Shape[] | null>(null);
+  const eraseGesture = useRef<{
+    pointerId: number;
+    last: Point;
+    lastClient: Point;
+    shapes: Shape[];
+  } | null>(null);
+  const eraseAt = (event: React.PointerEvent) => {
+    const active = eraseGesture.current;
+    const canvas = svg.current;
+    if (!active || active.pointerId !== event.pointerId || !canvas) return;
+    const next = point(event);
+    if (!next) return;
+    const { x, y } = active.lastClient;
+    const dx = event.clientX - x;
+    const dy = event.clientY - y;
+    const removed = new Set<string>();
+    // Keep click/drag removal for complete objects such as text and figures.
+    if (active.shapes.some((s) => s.kind !== "pen" && s.kind !== "arrow")) {
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 4));
+      for (let step = 1; step <= steps; step++) {
+        const hit = document
+          .elementFromPoint(x + (dx * step) / steps, y + (dy * step) / steps)
+          ?.closest("[data-drawing-shape]");
+        const id = hit?.getAttribute("data-drawing-shape");
+        if (id && hit && canvas.contains(hit)) removed.add(id);
+      }
+    }
+    let changed = false;
+    const shapes = active.shapes.flatMap((shape): Shape[] => {
+      if (shape.kind !== "pen" && shape.kind !== "arrow") {
+        if (!removed.has(shape.id)) return [shape];
+        changed = true;
+        return [];
+      }
+      const fragments = eraseStroke(
+        shape.points,
+        active.last,
+        next,
+        (eraserSize + shape.width) / 2,
+      );
+      if (fragments[0] === shape.points) return [shape];
+      changed = true;
+      return fragments.map((points, index) => ({
+        ...shape,
+        id: index === 0 ? shape.id : uid(),
+        // Keep the arrowhead only on the piece that retains its original tip.
+        kind:
+          shape.kind === "arrow" && points.at(-1) === shape.points.at(-1)
+            ? "arrow"
+            : "pen",
+        points,
+      }));
+    });
+    active.last = next;
+    active.lastClient = { x: event.clientX, y: event.clientY };
+    if (changed) {
+      active.shapes = shapes;
+      setErasedPreview(shapes);
+    }
+  };
+  const cancelGesture = () => {
+    eraseGesture.current = null;
+    gesture.current = null;
+    setErasedPreview(null);
+    setDraft(null);
+  };
   const marker = "arrow" + useId().replace(/:/g, ""),
     grid = "grid" + marker;
   const point = (e: React.PointerEvent): Point | null => {
@@ -185,6 +270,21 @@ export default function DrawingBlock({
       y: view.y + (e.clientY - top) / scale,
     };
   };
+  const showEraser = (event: React.PointerEvent) => {
+    if (tool !== "eraser" || event.pointerType === "touch") return;
+    const position = point(event);
+    const view = svg.current?.viewBox.baseVal;
+    setEraserPosition(
+      position &&
+        view &&
+        position.x >= view.x &&
+        position.y >= view.y &&
+        position.x <= view.x + view.width &&
+        position.y <= view.y + view.height
+        ? position
+        : null,
+    );
+  };
   const begin = (e: React.PointerEvent, shape?: Shape) => {
     if (e.button !== 0) return;
     if (textDraft) {
@@ -194,14 +294,19 @@ export default function DrawingBlock({
       return;
     }
     if (tool === "eraser") {
-      if (!shape) return;
+      const start = point(e);
+      if (eraseGesture.current || !start) return;
       e.preventDefault();
       e.stopPropagation();
       drawing.current?.focus({ preventScroll: true });
-      onChange({
-        ...block,
-        shapes: block.shapes.filter((s) => s.id !== shape.id),
-      });
+      svg.current!.setPointerCapture(e.pointerId);
+      eraseGesture.current = {
+        pointerId: e.pointerId,
+        last: start,
+        lastClient: { x: e.clientX, y: e.clientY },
+        shapes: block.shapes,
+      };
+      eraseAt(e);
       return;
     }
     if (shape && tool !== "select") return;
@@ -222,6 +327,11 @@ export default function DrawingBlock({
     setDraft(s);
   };
   const move = (e: React.PointerEvent) => {
+    if (tool === "eraser") {
+      showEraser(e);
+      eraseAt(e);
+      return;
+    }
     const g = gesture.current;
     if (!g) return;
     const p = point(e);
@@ -242,7 +352,18 @@ export default function DrawingBlock({
     g.current = next;
     setDraft(next);
   };
-  const end = () => {
+  const end = (event: React.PointerEvent) => {
+    const active = eraseGesture.current;
+    if (active) {
+      if (active.pointerId !== event.pointerId) return;
+      eraseAt(event);
+      cancelGesture();
+      if (active.shapes !== block.shapes) {
+        onChange({ ...block, shapes: active.shapes });
+        setSelected(null);
+      }
+      return;
+    }
     const g = gesture.current;
     if (!g) return;
     gesture.current = null;
@@ -294,9 +415,9 @@ export default function DrawingBlock({
           onClick={() => {
             const s = svg.current!.cloneNode(true) as SVGSVGElement;
             s.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-            s.querySelectorAll("[data-selection], [data-text-draft]").forEach(
-              (n) => n.remove(),
-            );
+            s.querySelectorAll(
+              "[data-selection], [data-text-draft], [data-eraser-hit], [data-eraser-cursor]",
+            ).forEach((n) => n.remove());
             void exportTextFile(
               "drawing.svg",
               new XMLSerializer().serializeToString(s),
@@ -378,15 +499,27 @@ export default function DrawingBlock({
             Готово
           </button>
         )}
-        <select
-          aria-label="Толщина линии"
-          value={width}
-          onChange={(e) => setWidth(+e.target.value)}
-        >
-          <option value={1.5}>Тонко</option>
-          <option value={2.5}>Обычно</option>
-          <option value={5}>Толсто</option>
-        </select>
+        {tool !== "select" && tool !== "text" && (
+          <label className="drawing-tool-size">
+            {tool === "eraser" ? "Размер ластика" : "Толщина линии"}
+            <input
+              type="range"
+              min={tool === "eraser" ? 4 : 0.5}
+              max={tool === "eraser" ? 80 : 24}
+              step={tool === "eraser" ? 1 : 0.5}
+              aria-label={
+                tool === "eraser" ? "Размер ластика" : "Толщина линии"
+              }
+              value={tool === "eraser" ? eraserSize : width}
+              onChange={(event) => {
+                const value = event.currentTarget.valueAsNumber;
+                if (tool === "eraser") setEraserSize(value);
+                else setWidth(value);
+              }}
+            />
+            <span>{tool === "eraser" ? eraserSize : width}</span>
+          </label>
+        )}
         {block.shapes.some((s) => s.id === selected) && (
           <button
             title="Удалить выделенное"
@@ -412,11 +545,11 @@ export default function DrawingBlock({
             aria-label="Полотно для рисования"
             onPointerDown={(e) => begin(e)}
             onPointerMove={move}
+            onPointerEnter={showEraser}
+            onPointerLeave={() => setEraserPosition(null)}
             onPointerUp={end}
-            onPointerCancel={() => {
-              gesture.current = null;
-              setDraft(null);
-            }}
+            onPointerCancel={cancelGesture}
+            onLostPointerCapture={cancelGesture}
           >
             <defs>
               <pattern
@@ -440,14 +573,15 @@ export default function DrawingBlock({
               </marker>
             </defs>
             <rect width="720" height="300" fill={`url(#${grid})`} />
-            {block.shapes
-              .filter((s) => !draft || s.id !== draft.id)
+            {(erasedPreview ?? block.shapes)
+              .filter((s) => s.id !== draft?.id)
               .map((s) => (
                 <ShapeView
                   key={s.id}
                   shape={s}
                   marker={marker}
                   selected={s.id === selected}
+                  eraserSize={tool === "eraser" ? eraserSize : 0}
                   onPointerDown={(e) => begin(e, s)}
                 />
               ))}
@@ -468,6 +602,18 @@ export default function DrawingBlock({
                   selected={draft.id === selected}
                 />
               ))}
+            {tool === "eraser" && eraserPosition && (
+              <circle
+                data-eraser-cursor=""
+                cx={eraserPosition.x}
+                cy={eraserPosition.y}
+                r={eraserSize / 2}
+                fill="#4a48aa16"
+                stroke="#4a48aa"
+                strokeWidth={1}
+                pointerEvents="none"
+              />
+            )}
             {textDraft && (
               <foreignObject
                 {...textBox(textDraft)}
@@ -514,7 +660,9 @@ export default function DrawingBlock({
             ? "Перетащите объект для перемещения"
             : tool === "text"
               ? "Проведите мышью, чтобы выделить область для текста"
-              : "Выберите инструмент и рисуйте"}
+              : tool === "eraser"
+                ? "Проведите по линии, чтобы стереть её часть"
+                : "Выберите инструмент и рисуйте"}
         </span>
       </div>
     </div>

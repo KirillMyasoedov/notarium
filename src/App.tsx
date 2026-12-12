@@ -738,7 +738,7 @@ export default function App() {
               Настройки
             </button>
             <div className="sidebar-version">
-              NOTARIUM <span>0.2.7</span>
+              NOTARIUM <span>0.2.11</span>
             </div>
           </div>
         </aside>

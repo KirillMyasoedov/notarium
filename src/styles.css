@@ -908,6 +908,23 @@ kbd {
   color: #9da5b5;
   margin-left: auto;
 }
+.drawing-tool-size {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #707a92;
+  font-size: 11px;
+}
+.drawing-tool-size input {
+  width: 76px;
+  margin: 0;
+  accent-color: #5c63df;
+}
+.drawing-tool-size span {
+  min-width: 4ch;
+  font-variant-numeric: tabular-nums;
+}
 .drawing-surface {
   border-top: 1px solid #eff0f6;
 }
