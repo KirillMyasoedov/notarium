@@ -1,11 +1,15 @@
+import { ProjectIndex } from "./projectTree";
+import { availableTitle, titleKey, portableTitle } from "./titles";
+export { portableTitle } from "./titles";
+export { validateObject } from "./blocks";
 import type { JSONContent } from "@tiptap/core";
 import {
   seedWorkspace as seedLegacy,
   validateWorkspace as validateLegacy,
 } from "./legacy";
-export { newBlock, blockText, uid } from "./legacy";
-export type { Block, Shape, Point } from "./legacy";
-import { uid, blockText, type Block } from "./legacy";
+export { newBlock, blockText, uid } from "./blocks";
+export type { Block, Shape, Point } from "./blocks";
+import { uid, blockText, validateObject, type Block } from "./blocks";
 export type Note = {
   id: string;
   title: string;
@@ -41,23 +45,6 @@ export function newNote(parentId: string | null = null): Note {
 }
 export function emptyWorkspace(name = "Новый проект"): Workspace {
   return { version: 2, name, notes: [], folders: [], activeId: "", tabs: [] };
-}
-export function portableTitle(title: string): string {
-  let value = [...title]
-    .slice(0, 100)
-    .join("")
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-    .trim()
-    .replace(/\.+$/, "");
-  while (new TextEncoder().encode(value).length > 200)
-    value = [...value].slice(0, -1).join("");
-  if (!value) value = "Без названия";
-  if (
-    /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(value) ||
-    value.toLowerCase() === ".notarium"
-  )
-    value = "_" + value;
-  return value;
 }
 const escapeAttribute = (s: string) =>
   s
@@ -101,39 +88,14 @@ export function migrateWorkspace(value: unknown): Workspace {
   const used = new Map<string, Set<string>>();
   for (const node of [...migrated.folders, ...migrated.notes]) {
     const names = used.get(node.parentId ?? "") ?? new Set<string>();
-    const base = portableTitle(node.title);
-    let name = base,
-      i = 2;
-    while (names.has(name.toLocaleLowerCase()))
-      name = portableTitle(base.slice(0, 70)) + ` (${i++})`;
-    node.title = name;
-    names.add(name.toLocaleLowerCase());
+    node.title = availableTitle(node.title, names);
+    names.add(titleKey(node.title));
     used.set(node.parentId ?? "", names);
   }
   return migrated;
 }
 export function seedWorkspace(): Workspace {
   return migrateWorkspace(seedLegacy());
-}
-export function validateObject(block: unknown): Block {
-  const result = validateLegacy({
-    version: 1,
-    name: "validation",
-    folders: [],
-    tabs: [],
-    activeId: "n",
-    notes: [
-      {
-        id: "n",
-        title: "",
-        folder: "",
-        tags: [],
-        updated: "",
-        blocks: [block],
-      },
-    ],
-  });
-  return result.notes[0].blocks[0];
 }
 const nodeTypes = new Set([
   "doc",
@@ -180,54 +142,56 @@ function validateContent(
     n.content.forEach((c) => validateContent(c, depth + 1, counter));
   }
 }
-export function treeNodes(w: Workspace): TreeNode[] {
-  return [
-    ...w.folders.map((f) => ({ ...f, kind: "folder" as const })),
-    ...w.notes.map((n) => ({ ...n, kind: "note" as const })),
-  ];
+export function descendants(w: Workspace, id: string) {
+  return new ProjectIndex(w).subtree(id);
 }
-export function descendants(w: Workspace, id: string): Set<string> {
-  const ids = new Set([id]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const n of treeNodes(w))
-      if (n.parentId && ids.has(n.parentId) && !ids.has(n.id)) {
-        ids.add(n.id);
-        changed = true;
-      }
-  }
-  return ids;
+export function titleTaken(
+  tree: ProjectIndex,
+  id: string,
+  parentId: string | null,
+  title: string,
+) {
+  const key = titleKey(title);
+  return tree
+    .childrenOf(parentId)
+    .some((n) => n.id !== id && titleKey(n.title) === key);
+}
+function updateNode(
+  w: Workspace,
+  id: string,
+  patch: Partial<Pick<Folder, "title" | "parentId">>,
+) {
+  return {
+    ...w,
+    folders: w.folders.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+    notes: w.notes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+  };
+}
+export function renameNode(w: Workspace, id: string, value: string): Workspace {
+  const tree = new ProjectIndex(w);
+  const node = tree.get(id);
+  if (!node) throw new Error("Объект не найден");
+  const title = value.trim();
+  if (!title) throw new Error("Введите имя");
+  if (title !== portableTitle(title))
+    throw new Error("Имя содержит недопустимые символы или слишком длинное");
+  if (titleTaken(tree, id, node.parentId, title))
+    throw new Error("В этой папке уже есть объект с таким именем");
+  return updateNode(w, id, { title });
 }
 export function moveNode(
   w: Workspace,
   id: string,
   parentId: string | null,
 ): Workspace {
-  if (!treeNodes(w).some((n) => n.id === id))
-    throw new Error("Объект не найден");
-  if (
-    parentId &&
-    (!treeNodes(w).some((n) => n.id === parentId) ||
-      descendants(w, id).has(parentId))
-  )
+  const tree = new ProjectIndex(w);
+  const moving = tree.get(id);
+  if (!moving) throw new Error("Объект не найден");
+  if (parentId && (!tree.get(parentId) || tree.subtree(id).has(parentId)))
     throw new Error("Нельзя переместить объект в себя или своего потомка");
-  const moving = treeNodes(w).find((n) => n.id === id)!;
-  if (
-    treeNodes(w).some(
-      (n) =>
-        n.id !== id &&
-        n.parentId === parentId &&
-        portableTitle(n.title).toLocaleLowerCase() ===
-          portableTitle(moving.title).toLocaleLowerCase(),
-    )
-  )
+  if (titleTaken(tree, id, parentId, moving.title))
     throw new Error("В этой папке уже есть объект с таким именем");
-  return {
-    ...w,
-    folders: w.folders.map((n) => (n.id === id ? { ...n, parentId } : n)),
-    notes: w.notes.map((n) => (n.id === id ? { ...n, parentId } : n)),
-  };
+  return updateNode(w, id, { parentId });
 }
 export function removeNode(w: Workspace, id: string): Workspace {
   const ids = descendants(w, id),
@@ -246,16 +210,8 @@ export function uniqueTitle(
   parentId: string | null,
   base = "Без названия",
 ): string {
-  const titles = new Set(
-    treeNodes(w)
-      .filter((n) => n.parentId === parentId)
-      .map((n) => portableTitle(n.title).toLocaleLowerCase()),
-  );
-  let title = base,
-    i = 2;
-  while (titles.has(portableTitle(title).toLocaleLowerCase()))
-    title = `${base} (${i++})`;
-  return title;
+  const siblings = new ProjectIndex(w).childrenOf(parentId);
+  return availableTitle(base, new Set(siblings.map((n) => titleKey(n.title))));
 }
 export function documentText(content: JSONContent | string): string {
   if (typeof content === "string") return content.replace(/<[^>]*>/g, " ");
@@ -294,8 +250,8 @@ export function validateWorkspace(value: unknown): Workspace {
       throw new Error("Повреждено дерево проекта");
     ids.add(n.id);
   }
-  const nodes = treeNodes(w);
-  for (const n of nodes) {
+  const nodes = new ProjectIndex(w);
+  for (const n of nodes.nodes) {
     const seen = new Set([n.id]);
     let parent = n.parentId;
     while (parent) {
@@ -303,7 +259,7 @@ export function validateWorkspace(value: unknown): Workspace {
       if (!ids.has(parent) || seen.has(parent))
         throw new Error("Повреждены связи дерева проекта");
       seen.add(parent);
-      parent = nodes.find((x) => x.id === parent)!.parentId;
+      parent = nodes.get(parent)!.parentId;
     }
   }
   for (const n of w.notes) {

@@ -1,19 +1,4 @@
-export type Point = { x: number; y: number };
-export type Shape = {
-  id: string;
-  kind: "pen" | "rect" | "ellipse" | "arrow" | "text";
-  points: Point[];
-  color: string;
-  width: number;
-  text?: string;
-  fontSize?: number;
-};
-export type Block = { id: string } & (
-  | { type: "text"; html: string }
-  | { type: "math"; source: string; latex?: string; cells?: string[][] }
-  | { type: "drawing"; shapes: Shape[] }
-  | { type: "plot"; expression: string; min: number; max: number }
-);
+import { uid, newBlock, validateObject, type Block } from "./blocks";
 export type Note = {
   id: string;
   title: string;
@@ -30,20 +15,6 @@ export type Workspace = {
   activeId: string;
   tabs: string[];
 };
-export const uid = () => crypto.randomUUID();
-export function newBlock(type: Block["type"]): Block {
-  const id = uid();
-  switch (type) {
-    case "text":
-      return { id, type, html: "<p></p>" };
-    case "math":
-      return { id, type, source: "" };
-    case "drawing":
-      return { id, type, shapes: [] };
-    case "plot":
-      return { id, type, expression: "sin(x)", min: -6.28, max: 6.28 };
-  }
-}
 export function newNote(folder = ""): Note {
   return {
     id: uid(),
@@ -165,15 +136,6 @@ export function seedWorkspace(): Workspace {
     ],
   };
 }
-export function blockText(b: Block): string {
-  return b.type === "text"
-    ? b.html.replace(/<[^>]*>/g, " ")
-    : b.type === "math"
-      ? b.source + " " + (b.latex ?? "")
-      : b.type === "plot"
-        ? b.expression
-        : b.shapes.map((s) => s.text ?? "").join(" ");
-}
 export function validateWorkspace(value: unknown): Workspace {
   const w = value as Workspace;
   if (
@@ -201,49 +163,7 @@ export function validateWorkspace(value: unknown): Workspace {
     )
       throw new Error("Повреждён документ");
     ids.add(n.id);
-    for (const b of n.blocks) {
-      if (!b || typeof b.id !== "string") throw new Error("Повреждён блок");
-      if (b.type === "text" && typeof b.html === "string") continue;
-      if (
-        b.type === "math" &&
-        typeof b.source === "string" &&
-        (b.latex === undefined || typeof b.latex === "string") &&
-        (b.cells === undefined ||
-          (Array.isArray(b.cells) &&
-            b.cells.every(
-              (r) => Array.isArray(r) && r.every((c) => typeof c === "string"),
-            )))
-      )
-        continue;
-      if (
-        b.type === "plot" &&
-        typeof b.expression === "string" &&
-        Number.isFinite(b.min) &&
-        Number.isFinite(b.max) &&
-        b.min < b.max
-      )
-        continue;
-      if (
-        b.type === "drawing" &&
-        Array.isArray(b.shapes) &&
-        b.shapes.every(
-          (s) =>
-            s &&
-            typeof s.id === "string" &&
-            ["pen", "rect", "ellipse", "arrow", "text"].includes(s.kind) &&
-            typeof s.color === "string" &&
-            Number.isFinite(s.width) &&
-            Array.isArray(s.points) &&
-            s.points.length > 0 &&
-            s.points.every(
-              (p) => Number.isFinite(p.x) && Number.isFinite(p.y),
-            ) &&
-            (s.text === undefined || typeof s.text === "string"),
-        )
-      )
-        continue;
-      throw new Error("Неподдерживаемое содержимое блока");
-    }
+    n.blocks.forEach(validateObject);
   }
   return {
     ...w,

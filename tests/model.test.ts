@@ -13,6 +13,25 @@ import {
   uniqueTitle,
 } from "../src/core/model";
 describe("Project format and migration", () => {
+  it("includes the caption and shape labels in searchable drawing text", () => {
+    expect(
+      blockText({
+        id: "fig",
+        type: "drawing",
+        caption: "Схема",
+        shapes: [
+          {
+            id: "label",
+            kind: "text",
+            text: "Сила",
+            points: [{ x: 1, y: 1 }],
+            color: "#000",
+            width: 1,
+          },
+        ],
+      }),
+    ).toBe("Сила Схема");
+  });
   it("round-trips the current format", () => {
     const w = seedWorkspace();
     expect(validateWorkspace(JSON.parse(JSON.stringify(w)))).toEqual(w);

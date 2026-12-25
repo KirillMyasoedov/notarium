@@ -53,6 +53,8 @@ x.XQueryPointer.argtypes = [D, U, C.POINTER(U), C.POINTER(U), C.POINTER(I), C.PO
 x.XFree.argtypes = [D]
 x.XFlush.argtypes = [D]
 x.XSync.argtypes = [D, I]
+x.XKeysymToKeycode.argtypes = [D, U]
+x.XKeysymToKeycode.restype = C.c_ubyte
 error_handler = C.CFUNCTYPE(I, D, D)(lambda *_: 0)
 x.XSetErrorHandler.argtypes = [C.CFUNCTYPE(I, D, D)]
 x.XSetErrorHandler(error_handler)
@@ -64,6 +66,8 @@ xt.XTestFakeMotionEvent.argtypes = [D, I, I, I, U]
 xt.XTestFakeMotionEvent.restype = I
 xt.XTestFakeButtonEvent.argtypes = [D, C.c_uint, I, U]
 xt.XTestFakeButtonEvent.restype = I
+xt.XTestFakeKeyEvent.argtypes = [D, C.c_uint, I, U]
+xt.XTestFakeKeyEvent.restype = I
 
 
 def atom(name):
@@ -155,6 +159,13 @@ def button(number, down):
     x.XSync(display, 0)
 
 
+def press_key(keysym):
+    keycode = x.XKeysymToKeycode(display, keysym)
+    if not keycode or not all(xt.XTestFakeKeyEvent(display, keycode, down, 0) for down in (1, 0)):
+        raise RuntimeError(f'XTest rejected keysym {keysym:#x}')
+    x.XSync(display, 0)
+
+
 def wait(predicate, seconds=90):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -219,13 +230,28 @@ def run(zoom):
             activate(window)
             time.sleep(.5)
             start_x, end_x = 520, 620
+            # Reveal the controls over the first drawing before reading the palette.
+            motion(window, 720, 545)
+            time.sleep(.2)
+            pencil_selected = False
             for _ in range(25):
                 image = capture(window, profile / 'before.png')
                 row = palette_row(image)
                 top = canvas_top(image, row, start_x, end_x) if row is not None else None
                 if row is not None and top is not None and row >= 260:
-                    break
-                motion(window, 1100, 650)
+                    if pencil_selected:
+                        break
+                    # The pencil is 254 CSS pixels left of the purple swatch in this toolbar.
+                    pixels = image.load()
+                    swatch = [x for x in range(600, min(1250, image.width)) if purple(pixels[x, row])]
+                    pencil_x = (swatch[0] + swatch[-1]) / 2 - 254 * zoom / 100
+                    motion(window, pencil_x, row)
+                    button(1, 1)
+                    button(1, 0)
+                    pencil_selected = True
+                    time.sleep(.3)
+                    continue
+                motion(window, 720, 545)
                 wheel = 4 if row is not None and row < 260 else 5
                 button(wheel, 1)
                 button(wheel, 0)
@@ -252,10 +278,18 @@ def run(zoom):
                     'physicalPointerTrace': trace,
                 }, indent=2))
             wait(lambda: len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes']) > initial_shape_count)
+            press_key(0xff1b)  # Escape
             time.sleep(.3)
             image = capture(window, profile / 'after.png')
             pixels = image.load()
-            stroke = [(x, y) for y in range(top + 1, image.height - 35) for x in range(350, min(1280, image.width)) if purple(pixels[x, y]) and not purple(before_pixels[x, y])]
+            # The pencil starts with black ink; the purple swatch is used
+            # only to locate the toolbar.
+            stroke = [
+                (x, y)
+                for y in range(top + 1, image.height - 35)
+                for x in range(350, min(1280, image.width))
+                if max(pixels[x, y]) <= 20 < max(before_pixels[x, y])
+            ]
             assert stroke, f'No rendered stroke at zoom {zoom}; see {profile}/after.png'
             bounds = [min(x for x, _ in stroke), min(y for _, y in stroke), max(x for x, _ in stroke), max(y for _, y in stroke)]
             expected = [*start, *end]

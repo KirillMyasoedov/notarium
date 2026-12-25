@@ -1,14 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import katex from "katex";
-import { MathfieldElement } from "mathlive";
-import { mathLatex, matrixLatex, matrixSize, resizeMatrix } from "../core/math";
+import { useEditorExport } from "./EditorFeedback";
+import { formulaView, matrixSize, resizeMatrix } from "../core/math";
 import MathSourceInput from "./MathSourceInput";
 import type { Block } from "../core/model";
-import { exportTextFile } from "../core/storage";
-
-// Vite copies the font directory separately (see public assets in the build).
-MathfieldElement.fontsDirectory = "/mathlive-fonts";
-MathfieldElement.soundsDirectory = "/mathlive-sounds";
+const VisualFormula = lazy(() => import("./VisualFormula"));
 export function Formula({
   latex,
   display = true,
@@ -39,30 +35,8 @@ export default function MathBlock({
   onChange: (b: Block) => void;
 }) {
   const [visual, setVisual] = useState(false);
-  const host = useRef<HTMLDivElement>(null);
-  const latest = useRef({ block, onChange });
-  latest.current = { block, onChange };
-  const size = matrixSize(block.source);
-  const cells = size ? resizeMatrix(block.cells ?? [], ...size) : null;
-  const latex =
-    block.latex ?? (cells ? matrixLatex(cells) : mathLatex(block.source));
-  useEffect(() => {
-    if (!visual || !host.current) return;
-    const mf = new MathfieldElement();
-    mf.value = latex;
-    mf.mathVirtualKeyboardPolicy = "manual";
-    const listener = () => {
-      const { block, onChange } = latest.current;
-      onChange({ ...block, latex: mf.value });
-    };
-    mf.addEventListener("input", listener);
-    host.current.replaceChildren(mf);
-    mf.focus();
-    return () => {
-      mf.removeEventListener("input", listener);
-      mf.remove();
-    };
-  }, [visual]);
+  const exportFile = useEditorExport();
+  const { size, cells, latex } = formulaView(block);
   return (
     <div className="math-block">
       <div className="block-caption">
@@ -74,20 +48,19 @@ export default function MathBlock({
           >
             {visual ? "К исходнику" : "Визуальный ввод"}
           </button>
-          <button
-            onClick={() =>
-              void exportTextFile("formula.tex", latex).catch((e) =>
-                alert("Ошибка экспорта: " + String(e)),
-              )
-            }
-          >
+          <button onClick={() => void exportFile("formula.tex", latex)}>
             LaTeX ↗
           </button>
         </div>
       </div>
       {visual ? (
         <>
-          <div ref={host} className="mathlive-host" />
+          <Suspense fallback={<span>Загрузка формулы…</span>}>
+            <VisualFormula
+              latex={latex}
+              onChange={(value) => onChange({ ...block, latex: value })}
+            />
+          </Suspense>
           <p className="hint">
             Визуальная правка сохраняется как LaTeX. Изменение исходника заменит
             её.

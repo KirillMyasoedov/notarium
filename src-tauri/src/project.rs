@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -50,102 +50,8 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 fn read_json(path: &Path) -> Result<Value> {
     serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)
 }
-fn safe_title(title: &str) -> String {
-    let mut s: String = title
-        .chars()
-        .take(100)
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    while s.len() > 200 {
-        s.pop();
-    }
-    s = s.trim().trim_end_matches('.').to_string();
-    if s.is_empty() {
-        s = "Без названия".into();
-    }
-    let stem = s.split('.').next().unwrap_or("").to_uppercase();
-    if [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ]
-    .contains(&stem.as_str())
-        || s.eq_ignore_ascii_case(".notarium")
-    {
-        s.insert(0, '_');
-    }
-    s
-}
-fn node_path(
-    id: &str,
-    nodes: &BTreeMap<String, Value>,
-    seen: &mut BTreeSet<String>,
-) -> Result<PathBuf> {
-    if seen.len() > 128 {
-        return Err("Слишком глубокое дерево проекта".into());
-    }
-    if !seen.insert(id.to_string()) {
-        return Err("Цикл в дереве проекта".into());
-    }
-    let node = nodes.get(id).ok_or("Родитель не найден")?;
-    let parent = match node.get("parentId").and_then(Value::as_str) {
-        Some(p) => node_path(p, nodes, seen)?,
-        None => PathBuf::new(),
-    };
-    seen.remove(id);
-    Ok(parent.join(safe_title(node["title"].as_str().ok_or("Нет имени")?)))
-}
-fn layout(w: &Value) -> Result<(BTreeMap<PathBuf, Vec<u8>>, Vec<PathBuf>)> {
-    if w["version"] != 2 {
-        return Err("Неподдерживаемый формат проекта".into());
-    }
-    let notes = w["notes"].as_array().ok_or("Нет записей")?;
-    let folders = w["folders"].as_array().ok_or("Нет папок")?;
-    let mut nodes = BTreeMap::new();
-    for node in folders.iter().chain(notes.iter()) {
-        let id = node["id"].as_str().ok_or("Нет идентификатора")?;
-        if id.is_empty() || nodes.insert(id.to_string(), node.clone()).is_some() {
-            return Err("Повторяющийся идентификатор".into());
-        }
-    }
-    let mut names = BTreeSet::new();
-    let mut files = BTreeMap::new();
-    let mut dirs = BTreeSet::new();
-    for (id, node) in &nodes {
-        let p = node_path(id, &nodes, &mut BTreeSet::new())?;
-        // Case-insensitive collisions are disallowed on all platforms for portability.
-        if !names.insert(p.to_string_lossy().to_lowercase()) {
-            return Err(format!(
-                "Повторяющееся имя в одной папке: {}",
-                node["title"]
-            ));
-        }
-        if folders.iter().any(|f| f["id"] == *id) {
-            dirs.insert(p);
-        }
-    }
-    for note in notes {
-        let p = node_path(note["id"].as_str().unwrap(), &nodes, &mut BTreeSet::new())?;
-        let file = p.with_file_name(format!(
-            "{}.notarium.json",
-            p.file_name().unwrap().to_string_lossy()
-        ));
-        if let Some(parent) = file.parent() {
-            let mut d = parent;
-            while !d.as_os_str().is_empty() {
-                dirs.insert(d.to_path_buf());
-                d = d.parent().unwrap_or(Path::new(""));
-            }
-        }
-        files.insert(file, serde_json::to_vec_pretty(note).map_err(err)?);
-    }
-    Ok((files, dirs.into_iter().collect()))
-}
+mod layout;
+use layout::{layout, safe_title, Layout};
 // Never follow a symlink out of a selected project when writing managed files.
 fn guarded(root: &Path, relative: &Path) -> Result<PathBuf> {
     if relative.is_absolute()
@@ -171,7 +77,7 @@ fn guarded(root: &Path, relative: &Path) -> Result<PathBuf> {
 }
 fn save_internal(state: &mut Project, w: &Value) -> Result<()> {
     let root = state.root.clone().ok_or("Сначала выберите папку проекта")?;
-    let (files, dirs) = layout(w)?;
+    let Layout { files, dirs } = layout(w)?;
     let metadata = guarded(&root, Path::new(".notarium"))?;
     let snapshot = guarded(&root, Path::new(".notarium/workspace.json"))?;
     let backup = guarded(&root, Path::new(".notarium/workspace.backup.json"))?;
@@ -189,14 +95,15 @@ fn save_internal(state: &mut Project, w: &Value) -> Result<()> {
         let path = guarded(&root, p)?;
         fs::create_dir_all(path).map_err(err)?;
     }
-    for (p, data) in &files {
+    for (p, index) in &files {
+        let data = serde_json::to_vec_pretty(&w["notes"][*index]).map_err(err)?;
         let path = guarded(&root, p)?;
         if !state.baseline.contains_key(p) && path.exists() {
             return Err(format!("В проекте уже существует файл: {}", path.display()));
         }
-        if state.baseline.get(p) != Some(data) {
-            atomic_write(&path, data)?;
-            state.baseline.insert(p.clone(), data.clone());
+        if state.baseline.get(p) != Some(&data) {
+            atomic_write(&path, &data)?;
+            state.baseline.insert(p.clone(), data);
         }
     }
     fs::create_dir_all(&metadata).map_err(err)?;
@@ -213,7 +120,7 @@ fn save_internal(state: &mut Project, w: &Value) -> Result<()> {
         .filter(|p| !files.contains_key(*p))
         .cloned()
         .collect();
-    state.baseline = files;
+    state.baseline.retain(|p, _| files.contains_key(p));
     let mut cleanup_error = None;
     for p in obsolete {
         if let Err(e) = fs::remove_file(guarded(&root, &p)?) {
@@ -228,7 +135,7 @@ fn save_internal(state: &mut Project, w: &Value) -> Result<()> {
     let mut old_dirs = state.dirs.clone();
     old_dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
     for p in old_dirs {
-        if !dirs.contains(&p) {
+        if dirs.binary_search(&p).is_err() {
             let _ = fs::remove_dir(guarded(&root, &p)?);
         }
     }
@@ -248,21 +155,20 @@ fn open_internal(root: &Path) -> Result<(Project, Value)> {
                 Path::new(".notarium/workspace.backup.json"),
             )?)
         })?;
-    let (files, dirs) = layout(&w)?;
+    let Layout { files, dirs } = layout(&w)?;
     let mut baseline = BTreeMap::new();
     // Per-document files are authoritative for content edits made outside the app.
-    for (relative, _) in files {
+    for (relative, index) in files {
         let path = guarded(&root, &relative)?;
         let data = fs::read(&path).map_err(err)?;
         let note: Value = serde_json::from_slice(&data).map_err(err)?;
-        let id = note["id"]
-            .as_str()
-            .ok_or("Повреждён идентификатор документа")?;
-        let notes = w["notes"].as_array_mut().ok_or("Нет записей")?;
-        let n = notes
-            .iter_mut()
-            .find(|n| n["id"] == id)
-            .ok_or("Неизвестный документ")?;
+        let n = &mut w["notes"][index];
+        if n["id"] != note["id"] {
+            return Err(format!(
+                "Идентификатор документа изменён: {}",
+                path.display()
+            ));
+        }
         *n = note;
         baseline.insert(relative, data);
     }
@@ -596,6 +502,23 @@ mod tests {
         assert_eq!(safe_title("a/b:c"), "a_b_c");
         assert_eq!(safe_title("CON"), "_CON");
         assert_eq!(safe_title(".notarium"), "_.notarium");
+    }
+    #[test]
+    fn layout_indexes_documents_by_path() {
+        let w = json!({"version":2, "folders":[], "notes":[{"id":"a","title":"A"}, {"id":"b","title":"B","parentId":"a"}]});
+        let plan = layout(&w).unwrap();
+        assert_eq!(plan.files[Path::new("A/B.notarium.json")], 1);
+        assert_eq!(plan.dirs, vec![PathBuf::from("A")]);
+    }
+    #[test]
+    fn rejects_file_directory_collisions() {
+        let w = json!({"version":2, "folders":[{"id":"a","title":"B.notarium.json"}], "notes":[{"id":"b","title":"B"}]});
+        assert!(layout(&w).is_err());
+    }
+    #[test]
+    fn permits_document_names_that_only_resemble_a_directory_collision() {
+        let w = json!({"version":2, "folders":[], "notes":[{"id":"a","title":"B.notarium.json"}, {"id":"b","title":"B"}]});
+        assert_eq!(layout(&w).unwrap().files.len(), 2);
     }
     #[test]
     fn rejects_cycles() {

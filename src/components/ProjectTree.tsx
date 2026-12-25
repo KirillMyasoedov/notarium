@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -10,15 +10,11 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import {
-  treeNodes,
-  descendants,
-  documentText,
-  type Workspace,
-  type TreeNode,
-} from "../core/model";
+import { documentText } from "../core/model";
+import type { ProjectIndex } from "../core/projectTree";
 type Props = {
-  workspace: Workspace;
+  tree: ProjectIndex;
+  activeId: string;
   query: string;
   onOpen: (id: string) => void;
   onCreate: (kind: "note" | "folder", parentId: string | null) => void;
@@ -26,7 +22,8 @@ type Props = {
   onMove: (id: string, parentId: string | null) => void;
 };
 export default function ProjectTree({
-  workspace,
+  tree,
+  activeId,
   query,
   onOpen,
   onCreate,
@@ -43,7 +40,10 @@ export default function ProjectTree({
     [dragged, setDragged] = useState<string | null>(null),
     [over, setOver] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null),
-    nodes = treeNodes(workspace);
+    excluded = useMemo(
+      () => (dragged ? tree.subtree(dragged) : undefined),
+      [tree, dragged],
+    );
   useEffect(() => {
     const close = (e: PointerEvent) => {
       if (
@@ -92,36 +92,29 @@ export default function ProjectTree({
   };
   const dragOver = (e: React.DragEvent, id: string | null) => {
     if (!e.dataTransfer.types.includes("application/x-notarium-node")) return;
-    if (dragged && id && descendants(workspace, dragged).has(id)) return;
+    if (id && excluded?.has(id)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
     setOver(id ?? "root");
   };
-  const hits = new Set(
-    nodes
-      .filter((n) =>
-        (
-          n.title +
-          " " +
-          ("content" in n
-            ? documentText(n.content) + " " + n.tags.join(" ")
-            : "")
-        )
-          .toLocaleLowerCase()
-          .includes(query.toLocaleLowerCase()),
-      )
-      .map((n) => n.id),
-  );
-  const visible = (id: string) =>
-    !query ||
-    hits.has(id) ||
-    [...descendants(workspace, id)].some((c) => hits.has(c));
+  const visible = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    if (!needle) return null;
+    return tree.matchingBranches((n) => {
+      const text =
+        n.kind === "note"
+          ? [n.title, documentText(n.content), ...n.tags].join(" ")
+          : n.title;
+      return text.toLocaleLowerCase().includes(needle);
+    });
+  }, [tree, query]);
   const render = (parentId: string | null, depth = 0): React.ReactNode =>
-    nodes
-      .filter((n) => n.parentId === parentId && visible(n.id))
+    tree
+      .childrenOf(parentId)
+      .filter((n) => !visible || visible.has(n.id))
       .map((n) => {
-        const hasChildren = nodes.some((c) => c.parentId === n.id),
+        const hasChildren = tree.childrenOf(n.id).length > 0,
           closed = collapsed.has(n.id) && !query;
         return (
           <div key={n.id} className="tree-branch">
@@ -129,7 +122,7 @@ export default function ProjectTree({
               data-node-id={n.id}
               className={
                 "tree-row " +
-                (n.id === workspace.activeId ? "selected " : "") +
+                (n.id === activeId ? "selected " : "") +
                 (over === n.id ? "drop-target " : "") +
                 (dragged === n.id ? "dragging" : "")
               }
@@ -242,8 +235,8 @@ export default function ProjectTree({
         }}
       >
         {render(null)}
-        {!nodes.length && <p className="empty-search">Пока нет записей</p>}
-        {query && !nodes.some((n) => hits.has(n.id)) && (
+        {!tree.nodes.length && <p className="empty-search">Пока нет записей</p>}
+        {visible?.size === 0 && (
           <p className="empty-search">Ничего не найдено</p>
         )}
         <div

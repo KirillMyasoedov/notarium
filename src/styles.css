@@ -466,7 +466,8 @@ kbd {
 .document {
   max-width: 100%;
   margin: 0 auto;
-  background: white;
+  --paper-color: #fff;
+  background: var(--paper-color);
   border: 1px solid #e6e9f0;
   border-radius: 9px;
   padding: 43px 54px 28px;
@@ -722,7 +723,7 @@ kbd {
   cursor: pointer;
 }
 .math-block,
-.drawing-block,
+.drawing-frame,
 .plot-block {
   border: 1px solid #e8eaf2;
   border-radius: 7px;
@@ -872,7 +873,88 @@ kbd {
   font-family: ui-monospace, monospace;
 }
 .drawing-block {
-  background: #fcfdff;
+  position: relative;
+}
+.drawing-frame {
+  border-radius: var(--frame-radius, 7px);
+  position: relative;
+  overflow: visible;
+  background: var(--paper-color);
+}
+.drawing-header {
+  visibility: var(--drawing-controls, hidden);
+  position: absolute;
+  bottom: 100%;
+  inset-inline: 0;
+  z-index: 1;
+  background: var(--paper-color);
+  border: 1px solid #e8eaf2;
+  border-bottom: 0;
+  border-radius: 7px 7px 0 0;
+  box-shadow: 0 -4px 14px #24355a0a;
+}
+.drawing-block [data-drawing-grid] {
+  opacity: var(--drawing-grid, 0);
+}
+@media screen {
+  .drawing-block:is([data-active], :hover:not(:has(.drawing-insertion-space:hover))) {
+    --drawing-controls: visible;
+    --drawing-grid: 1;
+    --drawing-divider: #eff0f6;
+    --frame-radius: 0 0 7px 7px;
+  }
+}
+.document-object:has(> .drawing-block) {
+  display: flow-root;
+  container-type: inline-size;
+  /* The caption row takes the place of the usual space below the object. */
+  margin-bottom: 4px;
+}
+.drawing-block .drawing-title {
+  display: block;
+  width: 100%;
+  padding: 5px 4px 2px;
+  border: 0;
+  background: transparent;
+  color: #000;
+  font-family: inherit;
+  font-size: 0.9em;
+  font-style: italic;
+  line-height: 1.45;
+  min-height: 27px;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.drawing-block input.drawing-title {
+  outline: none;
+  border-radius: 0;
+}
+.drawing-block input.drawing-title:focus {
+  box-shadow: inset 0 -1px #8789ef;
+}
+.drawing-block:not([data-active]) input.drawing-title:placeholder-shown {
+  visibility: hidden;
+}
+@media print {
+  .drawing-block input.drawing-title:placeholder-shown {
+    display: none;
+  }
+}
+.drawing-caption {
+  flex-wrap: wrap;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.drawing-caption:active {
+  cursor: grabbing;
+}
+.drawing-insertion-space {
+  position: absolute;
+  inset-inline: 0;
+  cursor: text;
 }
 .drawing-toolbar {
   display: flex;
@@ -911,25 +993,97 @@ kbd {
 .drawing-tool-size {
   margin-left: auto;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   gap: 6px;
   color: #707a92;
   font-size: 11px;
 }
 .drawing-tool-size input {
+  flex: 1 1 65px;
+  min-width: 0;
+  max-width: 100%;
   width: 76px;
   margin: 0;
   accent-color: #5c63df;
 }
-.drawing-tool-size span {
-  min-width: 4ch;
+.drawing-tool-size-label {
+  overflow-wrap: anywhere;
+}
+.drawing-tool-size span:last-child {
   font-variant-numeric: tabular-nums;
 }
 .drawing-surface {
-  border-top: 1px solid #eff0f6;
+  position: relative;
+  border-top: 1px solid var(--drawing-divider, transparent);
+}
+.drawing-surface[data-scaled] {
+  overflow: hidden;
+}
+.drawing-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+.drawing-surface[data-scaled] > .drawing-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+}
+.drawing-surface[data-scaled] .drawing-canvas {
+  height: 100%;
+}
+.drawing-resize-edge {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+}
+.drawing-resize-edge[data-drawing-edge="left"],
+.drawing-resize-edge[data-drawing-edge="right"] {
+  top: 7px;
+  bottom: 7px;
+  width: 7px;
+  cursor: ew-resize;
+}
+.drawing-resize-edge[data-drawing-edge^="left"],
+.drawing-resize-edge[data-drawing-edge$="-left"] {
+  left: -3px;
+}
+.drawing-resize-edge[data-drawing-edge="right"],
+.drawing-resize-edge[data-drawing-edge$="-right"] {
+  right: -3px;
+}
+.drawing-resize-edge[data-drawing-edge="top"],
+.drawing-resize-edge[data-drawing-edge="bottom"] {
+  left: 7px;
+  right: 7px;
+  height: 7px;
+  cursor: ns-resize;
+}
+.drawing-resize-edge[data-drawing-edge^="top"] {
+  top: -3px;
+}
+.drawing-resize-edge[data-drawing-edge^="bottom"] {
+  bottom: -3px;
+}
+.drawing-resize-edge[data-drawing-edge*="-"] {
+  width: 10px;
+  height: 10px;
+}
+.drawing-resize-edge[data-drawing-edge="top-left"],
+.drawing-resize-edge[data-drawing-edge="bottom-right"] {
+  cursor: nwse-resize;
+}
+.drawing-resize-edge[data-drawing-edge="top-right"],
+.drawing-resize-edge[data-drawing-edge="bottom-left"] {
+  cursor: nesw-resize;
 }
 .drawing-viewport {
   width: 100%;
+  margin-inline: auto;
 }
 .drawing-canvas {
   display: block;
@@ -937,22 +1091,14 @@ kbd {
   touch-action: none;
   cursor: crosshair;
 }
-.tool-select {
+.tool-cursor {
   cursor: default;
 }
-.tool-select g {
+.tool-cursor [data-drawing-shape] {
   cursor: move;
 }
 .tool-eraser {
   cursor: cell;
-}
-.drawing-footer {
-  display: flex;
-  justify-content: space-between;
-  border-top: 1px solid #eff0f6;
-  padding: 8px 12px;
-  font-size: 7px;
-  color: #aeb5c3;
 }
 .plot-block > svg {
   display: block;
@@ -1434,9 +1580,6 @@ kbd {
   .command-trigger kbd {
     display: none;
   }
-  .drawing-footer span:last-child {
-    display: none;
-  }
   .note-meta select {
     margin-left: 0;
   }
@@ -1465,8 +1608,8 @@ kbd {
   .add-block-panel,
   .backlinks,
   .source-line,
+  .drawing-header,
   .drawing-toolbar,
-  .drawing-footer,
   .modal-backdrop,
   .toast,
   .block-caption button,
@@ -2206,10 +2349,6 @@ kbd {
 .drawing-block:focus {
   outline: none;
 }
-.drawing-toolbar .drawing-text-done {
-  width: auto;
-  padding: 0 8px;
-}
 .drawing-font-size {
   display: inline-flex;
   align-items: center;
@@ -2222,16 +2361,31 @@ kbd {
 }
 .drawing-text-input {
   display: block;
+  box-sizing: border-box;
   width: 100%;
   height: 100%;
   margin: 0;
   border: 0;
-  outline: 1px dashed #7370df;
-  outline-offset: -1px;
+  outline: none;
   padding: 0;
   resize: none;
+  overflow: auto;
   background: #ffffffed;
   font: 20px/1.25 sans-serif;
   overflow-wrap: anywhere;
   cursor: text;
+}
+
+@media print {
+  .drawing-surface[data-scaled] {
+    aspect-ratio: auto !important;
+  }
+  .drawing-scroll {
+    display: none;
+  }
+  .drawing-surface[data-scaled] > .drawing-viewport {
+    position: static;
+    width: 100% !important;
+    height: auto !important;
+  }
 }

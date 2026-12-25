@@ -1,9 +1,13 @@
+import { noteHref, linkedId } from "../core/documentLinks";
 import { createPortal } from "react-dom";
 import { TextStyle, Color } from "@tiptap/extension-text-style";
 import { MathCompletionContext } from "./MathSourceInput";
 import EditorToolbar from "./EditorToolbar";
 import {
   forwardRef,
+  lazy,
+  Suspense,
+  useContext,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -18,6 +22,7 @@ import {
 } from "@tiptap/react";
 import { Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
+import { TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import TaskList from "@tiptap/extension-task-list";
@@ -26,9 +31,10 @@ import Image from "@tiptap/extension-image";
 import { GripVertical, Trash2 } from "lucide-react";
 import MathBlock, { Formula } from "./MathBlock";
 import DrawingBlock from "./DrawingBlock";
-import PlotBlock from "./PlotBlock";
-import { mathLatex, matrixLatex, matrixSize, resizeMatrix } from "../core/math";
+import { EditorErrorContext } from "./EditorFeedback";
+import { formulaView } from "../core/math";
 import { newBlock, uid, type Block } from "../core/model";
+const PlotBlock = lazy(() => import("./PlotBlock"));
 function InlineFormula({
   node,
   updateAttributes,
@@ -56,12 +62,7 @@ function InlineFormula({
           ?.focus(),
       );
   }, [editing]);
-  const size = matrixSize(b.source),
-    latex =
-      b.latex ??
-      (size
-        ? matrixLatex(resizeMatrix(b.cells ?? [], ...size))
-        : mathLatex(b.source));
+  const { latex } = formulaView(b);
   return (
     <NodeViewWrapper
       as="span"
@@ -119,6 +120,7 @@ function GraphicObject({
   updateAttributes,
   deleteNode,
   editor,
+  getPos,
 }: NodeViewProps) {
   const drawingAction = (action: () => void) => {
     const separateHistory = () =>
@@ -150,11 +152,47 @@ function GraphicObject({
       </div>
       {b.type === "drawing" ? (
         <DrawingBlock
+          key={b.id}
           block={b}
+          onCaptionChange={(caption) =>
+            updateAttributes({ data: { ...b, caption: caption || undefined } })
+          }
+          editor={editor}
+          onInsertBefore={(anchor) => {
+            const pos = getPos();
+            if (typeof pos !== "number") return;
+            editor.commands.command(({ tr }) => {
+              const previous = tr.doc.resolve(pos).nodeBefore;
+              if (b.drawingAnchorY === undefined) {
+                tr.setNodeMarkup(pos, undefined, {
+                  ...node.attrs,
+                  data: { ...b, drawingAnchorY: anchor },
+                });
+              }
+              if (
+                previous?.type === editor.schema.nodes.paragraph &&
+                previous.content.size === 0
+              ) {
+                tr.setSelection(TextSelection.create(tr.doc, pos - 1));
+              } else {
+                tr.insert(pos, editor.schema.nodes.paragraph.create());
+                tr.setSelection(TextSelection.create(tr.doc, pos + 1));
+              }
+              return true;
+            });
+            editor.view.focus();
+          }}
           onChange={(data) => drawingAction(() => updateAttributes({ data }))}
         />
       ) : b.type === "plot" ? (
-        <PlotBlock block={b} onChange={(data) => updateAttributes({ data })} />
+        <Suspense
+          fallback={<div className="plot-block">Загрузка графика…</div>}
+        >
+          <PlotBlock
+            block={b}
+            onChange={(data) => updateAttributes({ data })}
+          />
+        </Suspense>
       ) : null}
     </NodeViewWrapper>
   );
@@ -240,9 +278,15 @@ const DocumentEditor = forwardRef<
     },
     ref,
   ) => {
+    const report = useContext(EditorErrorContext);
     const imageInput = useRef<HTMLInputElement>(null),
       callbacks = useRef({ onChange, onLink });
     callbacks.current = { onChange, onLink };
+    const synced = useRef(content);
+    const publish = (value: JSONContent) => {
+      synced.current = value;
+      callbacks.current.onChange(value);
+    };
     const editor = useEditor({
       extensions: [
         StarterKit.configure({
@@ -278,27 +322,24 @@ const DocumentEditor = forwardRef<
         },
         handleClick: (_v, _p, e) => {
           const a = (e.target as HTMLElement).closest("a");
-          if (a?.getAttribute("href")?.startsWith("notarium:")) {
+          const id = linkedId(a?.getAttribute("href"));
+          if (id) {
             e.preventDefault();
-            callbacks.current.onLink(a.getAttribute("href")!.slice(9));
+            callbacks.current.onLink(id);
             return true;
           }
           return false;
         },
       },
       onCreate: ({ editor }) => {
-        if (typeof content === "string")
-          callbacks.current.onChange(editor.getJSON());
+        if (typeof content === "string") publish(editor.getJSON());
       },
-      onUpdate: ({ editor }) => callbacks.current.onChange(editor.getJSON()),
+      onUpdate: ({ editor }) => publish(editor.getJSON()),
     });
     useEffect(() => {
-      if (
-        editor &&
-        JSON.stringify(editor.getJSON()) !== JSON.stringify(content) &&
-        typeof content !== "string"
-      )
-        editor.commands.setContent(content, { emitUpdate: false });
+      if (!editor || synced.current === content) return;
+      editor.commands.setContent(content, { emitUpdate: false });
+      synced.current = content;
     }, [content, editor]);
     const insertObject = (kind: "math" | "drawing" | "plot") => {
       if (!editor) return;
@@ -337,7 +378,7 @@ const DocumentEditor = forwardRef<
           .insertContent({
             type: "text",
             text: title,
-            marks: [{ type: "link", attrs: { href: "notarium:" + id } }],
+            marks: [{ type: "link", attrs: { href: noteHref(id) } }],
           })
           .run(),
       undo: () => {
@@ -375,10 +416,11 @@ const DocumentEditor = forwardRef<
               e.target.value = "";
               if (!f) return;
               if (f.size > 4 * 1024 * 1024) {
-                alert("Изображение должно быть меньше 4 МБ");
+                report("Размер изображения не должен превышать 4 МБ");
                 return;
               }
               const r = new FileReader();
+              r.onerror = () => report("Не удалось прочитать изображение");
               r.onload = () =>
                 editor
                   .chain()

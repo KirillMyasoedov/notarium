@@ -165,3 +165,15 @@ export function resizeMatrix(cells: string[][], rows: number, cols: number) {
 export function matrixLatex(cells: string[][]) {
   return `\\begin{pmatrix}${cells.map((row) => row.map(mathLatex).join(" & ")).join(" \\\\ ")}\\end{pmatrix}`;
 }
+
+export function formulaView(block: {
+  source: string;
+  cells?: string[][];
+  latex?: string;
+}) {
+  const size = matrixSize(block.source);
+  const cells = size ? resizeMatrix(block.cells ?? [], ...size) : null;
+  const latex =
+    block.latex ?? (cells ? matrixLatex(cells) : mathLatex(block.source));
+  return { size, cells, latex };
+}
