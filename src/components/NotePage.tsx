@@ -22,6 +22,8 @@ export default function NotePage({
   setError,
   openNote,
   editNote,
+  publishView,
+  current,
   preferences,
   setPreferences,
   toolbarTarget,
@@ -35,6 +37,8 @@ export default function NotePage({
   setError: (s: string) => void;
   openNote: Session["openNote"];
   editNote: Session["editNote"];
+  publishView: Session["publishView"];
+  current: Session["current"];
   preferences: Session["preferences"];
   setPreferences: Session["setPreferences"];
   toolbarTarget: HTMLDivElement | null;
@@ -57,7 +61,7 @@ export default function NotePage({
     [note?.content],
   );
   return (
-    <div ref={scroll} className="editor-scroll">
+    <div ref={scroll} className="editor-scroll" onBlur={publishView}>
       <ScaledDocument scale={preferences.zoom / 100}>
         <div className="note-eyebrow">
           <span className="document-symbol">
@@ -119,13 +123,23 @@ export default function NotePage({
             key={note.id}
             ref={editor}
             content={note.content}
+            isCurrentContent={() => {
+              const latest = current.current;
+              return (
+                latest.activeId === note.id &&
+                latest.notes.find((n) => n.id === note.id)?.content ===
+                  note.content
+              );
+            }}
             toolbarTarget={toolbarTarget}
             lastColor={preferences.lastTextColor}
             mathCompletion={preferences.mathCompletion}
             onColorChange={(lastTextColor) =>
               setPreferences((p) => ({ ...p, lastTextColor }))
             }
-            onChange={(content) => editNote((n) => ({ ...n, content }), true)}
+            onChange={(content) =>
+              editNote((n) => ({ ...n, content }), true, true)
+            }
             onLink={openNote}
           />
         </EditorErrorContext.Provider>

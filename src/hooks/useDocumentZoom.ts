@@ -1,3 +1,4 @@
+import { listenForZoom } from "./zoomWheel";
 import { useEffect } from "react";
 import { clampZoom } from "../core/preferences";
 import type { ProjectSessionState } from "./useProjectSession";
@@ -26,7 +27,6 @@ export function useDocumentZoom(
       });
     };
     const el = main.current;
-    el?.addEventListener("wheel", wheel, { passive: false });
-    return () => el?.removeEventListener("wheel", wheel);
+    if (el) return listenForZoom(el, wheel);
   }, [enabled, main, scroll, prefs, setPreferences]);
 }

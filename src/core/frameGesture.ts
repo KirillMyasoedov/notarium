@@ -1,4 +1,3 @@
-import { clamp } from "../core/drawingGeometry";
 import { canvasBoundsLimits, type CanvasBounds, type Point } from "./blocks";
 export const drawingEdges = [
   "top",
@@ -31,14 +30,15 @@ export class FrameResize {
       const last = first + this.size[axis];
       const delta = Math.round(pointerDelta / this.scale);
       if (edge.includes(from)) {
-        const offset = Math.max(0, Math.min(last - limits.min, first + delta));
+        const offset = Math.max(
+          0,
+          last - limits.max,
+          Math.min(last - limits.min, first + delta),
+        );
         return { offset, size: last - offset };
       }
       const size = edge.includes(to)
-        ? Math.max(
-            limits.min,
-            Math.min(limits.max - first, this.size[axis] + delta),
-          )
+        ? Math.max(limits.min, Math.min(limits.max, this.size[axis] + delta))
         : this.size[axis];
       return { offset: first, size };
     };
@@ -57,25 +57,5 @@ export class FrameResize {
       "bottom",
     );
     return { x: x.offset, y: y.offset, width: x.size, height: y.size };
-  }
-}
-export class FrameMove {
-  constructor(
-    readonly pointerId: number,
-    private start: Point,
-    private offset: Point,
-    private scale: number,
-    private min: Point,
-    private max: Point,
-  ) {}
-  at(pointer: Point): Point {
-    return {
-      x:
-        this.offset.x +
-        clamp(pointer.x - this.start.x, this.min.x, this.max.x) / this.scale,
-      y:
-        this.offset.y +
-        clamp(pointer.y - this.start.y, this.min.y, this.max.y) / this.scale,
-    };
   }
 }

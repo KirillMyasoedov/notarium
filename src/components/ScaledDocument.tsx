@@ -28,6 +28,7 @@ export default function ScaledDocument({
       <article
         ref={page}
         className="document"
+        data-document-scale={scale}
         style={{ width: `${100 / scale}%`, transform: `scale(${scale})` }}
       >
         {children}

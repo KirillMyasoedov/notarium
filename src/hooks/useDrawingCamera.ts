@@ -1,3 +1,4 @@
+import { listenForZoom } from "./zoomWheel";
 import { clamp } from "../core/drawingGeometry";
 import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import type { CanvasBounds, Point, Shape } from "../core/blocks";
@@ -11,6 +12,7 @@ export function useDrawingCamera(
   const [openingView] = useState(() => new DrawingView(frame, shapes));
   const canvasBounds = openingView.bounds(frame);
   const [canvasZoom, setCanvasZoom] = useState<number | null>(null);
+  const panEnabled = canvasZoom !== null && canvasZoom > 100;
   const surface = useRef<HTMLDivElement>(null);
   const scrollSurface = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -74,9 +76,8 @@ export function useDrawingCamera(
       setCanvasZoom(next);
       setEraserPosition(null);
     };
-    element.addEventListener("wheel", wheel, { passive: false });
-    return () => element.removeEventListener("wheel", wheel);
-  }, [openingView]);
+    return listenForZoom(element, wheel, panEnabled);
+  }, [openingView, panEnabled]);
 
   useLayoutEffect(() => {
     const scroller = scrollSurface.current;

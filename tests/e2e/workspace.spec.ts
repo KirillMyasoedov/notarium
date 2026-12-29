@@ -912,8 +912,12 @@ test("drawing controls keep a scrolled canvas in view", async ({ page }) => {
     page.getByRole("button", { name: "Курсор", exact: true, pressed: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Карандаш", exact: true }).click();
+  // Keep the entire toolbar in view. Playwright scrolls even a partially
+  // clipped icon into view before dispatching pointerdown.
   await scroll.evaluate((el) => {
-    el.scrollTop += 35;
+    const toolbar = el.querySelector(".drawing-toolbar")!;
+    el.scrollTop += toolbar.getBoundingClientRect().top -
+      el.getBoundingClientRect().top - 12;
   });
   const box = (await canvas.boundingBox())!;
   await page.mouse.move(box.x + 70, box.y + 35);
@@ -1485,6 +1489,8 @@ test("drawing block resizes by its outer border with the toolbar", async ({
     const box = (await target.boundingBox())!;
     await drag(box.x + box.width / 2, box.y + box.height / 2, dx, dy);
   };
+  // The initial canvas fills the writing area. Make room for a horizontal expansion.
+  await dragEdge("right", -90, 0);
   const initialBlock = (await block.boundingBox())!;
   const initialToolbar = (await toolbar.boundingBox())!;
   await dragEdge("bottom-right", 60, 75);
@@ -1499,7 +1505,7 @@ test("drawing block resizes by its outer border with the toolbar", async ({
     initialToolbar.width,
   );
   const enlarged = await size();
-  expect(enlarged[2]).toBeGreaterThan(720);
+  expect(enlarged[2]).toBeGreaterThan(665);
   expect(enlarged[3]).toBeGreaterThan(300);
   await dragEdge("top-left", 50, 40);
   const resized = await size();
@@ -1566,7 +1572,7 @@ test("drawing window follows the pointer until it reaches nearby text and fits c
   await expect
     .poll(async () => typeof (await nativeApp(page)).workspace.notes[0].content)
     .toBe("object");
-  await page.evaluate(() => {
+  await page.addInitScript(() => {
     const app = JSON.parse(sessionStorage.getItem("test.app")!);
     const note = app.workspace.notes.find(
       (n: { id: string }) => n.id === app.workspace.activeId,
@@ -1638,14 +1644,14 @@ test("drawing window follows the pointer until it reaches nearby text and fits c
   const moved = (await window.boundingBox())!;
   expect(moved.x - start.x).toBeCloseTo(90, 0);
   expect(moved.y).toBeGreaterThan(start.y);
-  expect(moved.y + moved.height).toBeCloseTo(lower, 0);
+  expect(lower - moved.y - moved.height).toBeGreaterThanOrEqual(1.9);
+  expect(lower - moved.y - moved.height).toBeLessThan(12);
   expect((await below.boundingBox())!.y).toBeCloseTo(lower, 0);
   await drag(0, -300);
   const upper = (await above.boundingBox())!;
-  expect((await window.boundingBox())!.y).toBeCloseTo(
-    upper.y + upper.height,
-    0,
-  );
+  const gap = (await window.boundingBox())!.y - upper.y - upper.height;
+  expect(gap).toBeGreaterThanOrEqual(1.9);
+  expect(gap).toBeLessThan(12);
 
   await page.keyboard.press("Control+z");
   const undone = (await window.boundingBox())!;
@@ -1654,7 +1660,7 @@ test("drawing window follows the pointer until it reaches nearby text and fits c
   // Leave the drawing to expose the insertion area under its floating toolbar.
   await page.getByLabel("Название документа").click();
   await expect(window.locator(".drawing-header")).toBeHidden();
-  await window.locator(".drawing-insertion-space").click();
+  await page.mouse.click(start.x + 25, start.y + 25);
   await page
     .getByRole("button", { name: "Вставить формулу", exact: true })
     .click();
@@ -1707,7 +1713,7 @@ test("drawing header follows hover and activation without moving the page", asyn
   await expect
     .poll(async () => typeof (await nativeApp(page)).workspace.notes[0].content)
     .toBe("object");
-  await page.evaluate(() => {
+  await page.addInitScript(() => {
     const app = JSON.parse(sessionStorage.getItem("test.app")!);
     const drawing = (id: string) => ({
       type: "drawingObject",

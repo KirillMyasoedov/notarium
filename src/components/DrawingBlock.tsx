@@ -1,9 +1,9 @@
 import { useDrawingActivity } from "../hooks/useDrawingActivity";
-import type { Editor } from "@tiptap/core";
-import { useState } from "react";
+
+import { useState, useRef } from "react";
 import { defaultCanvasBounds, type Shape, type Block } from "../core/blocks";
 import { drawingEdges } from "../core/frameGesture";
-import { useDrawingFrame } from "../hooks/useDrawingFrame";
+
 import { useDrawingCamera } from "../hooks/useDrawingCamera";
 import { useDrawingGestures } from "../hooks/useDrawingGestures";
 import DrawingActions from "./DrawingActions";
@@ -12,21 +12,18 @@ import DrawingSurface from "./DrawingSurface";
 export default function DrawingBlock({
   block,
   onChange,
-  editor,
   onCaptionChange,
-  onInsertBefore,
 }: {
-  editor: Editor;
   onCaptionChange: (caption: string) => void;
-  onInsertBefore: (anchor: number) => void;
   block: Extract<Block, { type: "drawing" }>;
   onChange: (b: Block) => void;
 }) {
   const [editingCaption, setEditingCaption] = useState(false);
   const [textDraft, setTextDraft] = useState<Shape | null>(null);
 
-  const frame = useDrawingFrame(block, editor, onChange, !!textDraft);
-  const { drawing, canvasBounds, offset, verticalAnchor } = frame;
+  const drawing = useRef<HTMLDivElement>(null);
+  const canvasBounds = block.canvasBounds ?? defaultCanvasBounds;
+  const offset = block.drawingOffset ?? { x: 0, y: 0 };
   const view = useDrawingCamera(canvasBounds, block.shapes);
   const gestures = useDrawingGestures(
     block,
@@ -45,7 +42,6 @@ export default function DrawingBlock({
   } = gestures;
   const activity = useDrawingActivity(drawing, () => {
     cancelGesture();
-    frame.cancel();
     finishSelection();
     view.setEraserPosition(null);
   });
@@ -95,42 +91,18 @@ export default function DrawingBlock({
           )
         )
           return;
-        if (!textDraft && !gestures.hasSelection() && !frame.isActive()) return;
+        if (!textDraft && !gestures.hasSelection()) return;
         event.preventDefault();
         event.stopPropagation();
         cancelGesture();
-        frame.cancel();
         finishSelection();
         drawing.current?.focus({ preventScroll: true });
       }}
     >
-      {offset.y > 0 && (
-        <div
-          className="drawing-insertion-space"
-          style={{
-            bottom: "100%",
-            height: `${(offset.y / defaultCanvasBounds.width) * 100}cqw`,
-          }}
-          onMouseDown={(event) => {
-            if (event.button !== 0 || !drawing.current?.parentElement) return;
-            const frame = drawing.current;
-            const scale =
-              frame.parentElement!.getBoundingClientRect().width /
-              defaultCanvasBounds.width;
-            if (!scale) return;
-            event.preventDefault();
-            event.stopPropagation();
-            onInsertBefore(
-              verticalAnchor(frame.getBoundingClientRect().top, scale),
-            );
-          }}
-        />
-      )}
       <div className="drawing-header">
         <div
           className="block-caption drawing-caption"
           onMouseDown={focusControl}
-          {...frame.caption}
         >
           <span>РИСУНОК</span>
           <DrawingActions
@@ -154,7 +126,6 @@ export default function DrawingBlock({
             aria-hidden="true"
             className="drawing-resize-edge"
             data-drawing-edge={edge}
-            {...frame.edgeEvents(edge, () => view.setEraserPosition(null))}
           />
         ))}
       </div>

@@ -24,6 +24,11 @@ export const test = base.extend({
             const files = get("files", {}),
               projects = get("projects", {});
             switch (command) {
+              case "layout_guides":
+                return get("guides", {
+                  showGrid: false,
+                  showObjectBounds: false,
+                });
               case "get_app_state":
                 return app;
               case "save_project":

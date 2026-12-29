@@ -44,6 +44,7 @@ export default function App() {
     commit,
     undo,
     editNote,
+    publishView,
     openNote,
     saveNow,
   } = session;
@@ -282,6 +283,8 @@ export default function App() {
               setError,
               openNote,
               editNote,
+              publishView,
+              current,
               preferences,
               setPreferences,
               toolbarTarget,

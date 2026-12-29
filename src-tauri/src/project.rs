@@ -277,21 +277,27 @@ pub fn create_project(
     Ok(json!({"workspace":workspace,"path":root}))
 }
 #[tauri::command]
-pub fn save_project(
-    state: State<ProjectState>,
+pub async fn save_project(
+    app: tauri::AppHandle,
     workspace: Value,
     expected_path: String,
 ) -> Result<()> {
-    let mut p = state.0.lock().map_err(err)?;
-    if p.root
-        .as_ref()
-        .map(|p| p.to_string_lossy().to_string())
-        .as_deref()
-        != Some(&expected_path)
-    {
-        return Err("Проект был переключён до завершения сохранения".into());
-    }
-    save_internal(&mut p, &workspace)
+    // Reading the baseline and syncing snapshots must not block GTK input.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ProjectState>();
+        let mut p = state.0.lock().map_err(err)?;
+        if p.root
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .as_deref()
+            != Some(&expected_path)
+        {
+            return Err("Проект был переключён до завершения сохранения".into());
+        }
+        save_internal(&mut p, &workspace)
+    })
+    .await
+    .map_err(err)?
 }
 fn copy_directory(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir(target).map_err(err)?;

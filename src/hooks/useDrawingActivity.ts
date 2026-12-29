@@ -17,12 +17,7 @@ export function useDrawingActivity(
     const outside = (event: Event) => {
       const frame = drawing.current;
       if (!frame || !(event.target instanceof Node)) return;
-      if (
-        !frame.contains(event.target) ||
-        (event.target instanceof Element &&
-          event.target.closest(".drawing-insertion-space"))
-      )
-        deactivate();
+      if (!frame.contains(event.target)) deactivate();
     };
     // Editor controls can prevent a focus change or stop event propagation.
     document.addEventListener("pointerdown", outside, true);
@@ -36,12 +31,6 @@ export function useDrawingActivity(
   return {
     "data-active": active || undefined,
     onFocus: () => setActive(true),
-    onPointerDownCapture: (event: React.PointerEvent) => {
-      if (
-        event.target instanceof Element &&
-        !event.target.closest(".drawing-insertion-space")
-      )
-        setActive(true);
-    },
+    onPointerDownCapture: () => setActive(true),
   };
 }

@@ -131,6 +131,21 @@ function validateContent(
   const n = value as JSONContent;
   if (!n || typeof n.type !== "string" || !nodeTypes.has(n.type))
     throw new Error("Неизвестный элемент документа");
+  const place = n.attrs?.placement;
+  if (
+    place != null &&
+    (!Number.isFinite(place.x) ||
+      !Number.isFinite(place.y) ||
+      place.x < 0 ||
+      place.y < 0 ||
+      place.x > 1e6 ||
+      place.y > 1e8 ||
+      (place.width !== undefined &&
+        (!Number.isFinite(place.width) ||
+          place.width <= 0 ||
+          place.width > 1e6)))
+  )
+    throw new Error("Повреждены координаты объекта");
   if (n.text !== undefined && typeof n.text !== "string")
     throw new Error("Повреждён текст");
   if (["mathObject", "drawingObject", "plotObject"].includes(n.type)) {

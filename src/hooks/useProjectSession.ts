@@ -24,6 +24,18 @@ export function useProjectSession(setError: (message: string) => void) {
     history = useRef(new History<Workspace>()),
     generation = useRef(0);
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Keep the canonical workspace and history current for close, export and
+  // navigation. Only the React view (tree, backlinks, word count) can wait.
+  const viewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const batchStart = useRef<number | undefined>(undefined);
+  const publishView = useCallback(() => {
+    clearTimeout(viewTimer.current);
+    batchStart.current = undefined;
+    setWorkspace(current.current);
+  }, []);
+  useEffect(() => () => clearTimeout(viewTimer.current), []);
   const relocate = (p: string | null) => {
     root.current = p;
     setPath(p);
@@ -31,26 +43,43 @@ export function useProjectSession(setError: (message: string) => void) {
   const setSession = (w: Workspace, p: string | null) => {
     current.current = w;
     relocate(p);
-    setWorkspace(w);
+    publishView();
 
     history.current = new History<Workspace>();
     setError("");
     setSaveError("");
   };
   const commit = useCallback(
-    (fn: (w: Workspace) => Workspace, remember = true, group = false) => {
+    (
+      fn: (w: Workspace) => Workspace,
+      remember = true,
+      group = false,
+      typing = false,
+    ) => {
       const old = current.current,
         next = fn(old);
       if (next === old) return;
       if (remember) history.current.record(old, group);
       else history.current.breakGroup();
       current.current = next;
-      setWorkspace(next);
+      if (!typing) return publishView();
+      clearTimeout(pending.current);
+      generation.current++;
+      if (batchStart.current === undefined) {
+        batchStart.current = performance.now();
+        setStatus("Сохранение…");
+      }
+      clearTimeout(viewTimer.current);
+      const remaining = 1000 - (performance.now() - batchStart.current);
+      viewTimer.current = setTimeout(
+        publishView,
+        Math.min(120, Math.max(0, remaining)),
+      );
     },
-    [],
+    [publishView],
   );
   const editNote = useCallback(
-    (fn: (n: Note) => Note, group = false) =>
+    (fn: (n: Note) => Note, group = false, typing = false) =>
       commit(
         (w) => ({
           ...w,
@@ -62,6 +91,7 @@ export function useProjectSession(setError: (message: string) => void) {
         }),
         true,
         group,
+        typing,
       ),
     [commit],
   );
@@ -69,11 +99,14 @@ export function useProjectSession(setError: (message: string) => void) {
     (id: string) => commit((w) => new WorkspaceEdit(w).open(id), false),
     [commit],
   );
-  const undo = useCallback((redo = false) => {
-    const next = history.current.step(current.current, redo);
-    current.current = next;
-    setWorkspace(next);
-  }, []);
+  const undo = useCallback(
+    (redo = false) => {
+      const next = history.current.step(current.current, redo);
+      current.current = next;
+      publishView();
+    },
+    [publishView],
+  );
 
   const saveNow = useCallback(async () => {
     clearTimeout(pending.current);
@@ -182,6 +215,7 @@ export function useProjectSession(setError: (message: string) => void) {
     commit,
     undo,
     editNote,
+    publishView,
     openNote,
     saveNow,
     setSession,

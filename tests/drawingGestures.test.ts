@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { CanvasTransform } from "../src/core/canvasTransform";
-import { FrameMove, FrameResize } from "../src/core/frameGesture";
+import { FrameResize } from "../src/core/frameGesture";
 import { ShapeGesture } from "../src/core/shapeGesture";
 import type { Shape } from "../src/core/blocks";
 
@@ -23,17 +23,15 @@ it("computes document coordinates at a shifted zoom with a centered viewBox", ()
   );
   expect(view.point({ clientX: 210, clientY: 135 })).toEqual({ x: 90, y: 70 });
 });
-it("clamps frame movement before converting screen pixels to document units", () => {
-  const move = new FrameMove(
+it("limits canvas dimensions independently of the position on a long page", () => {
+  const resize = new FrameResize(
     1,
-    { x: 10, y: 10 },
-    { x: 25, y: 40 },
-    2,
-    { x: -20, y: -10 },
-    { x: 80, y: 60 },
+    origin,
+    { x: 10, y: 7200, width: 400, height: 300 },
+    1,
   );
-  expect(move.at({ x: -100, y: 110 })).toEqual({ x: 15, y: 70 });
-  expect(move.at({ x: 12, y: 14 })).toEqual({ x: 26, y: 42 });
+  expect(resize.at("bottom", { x: 0, y: 100 }).height).toBe(400);
+  expect(resize.at("top", { x: 0, y: -2500 }).height).toBe(1800);
 });
 it("keeps opposite edges fixed while resizing from the top left", () => {
   const start = { x: 0, y: 0, width: 720, height: 300 };

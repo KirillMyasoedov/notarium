@@ -31,6 +31,7 @@ fn configure_linux_runtime() {
     }
 }
 
+mod guides;
 mod project;
 use tauri::Manager;
 
@@ -62,6 +63,7 @@ fn main() {
         })
         .manage(project::ProjectState::default())
         .invoke_handler(tauri::generate_handler![
+            guides::layout_guides,
             project::get_app_state,
             project::open_project,
             project::create_project,

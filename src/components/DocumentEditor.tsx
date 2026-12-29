@@ -1,3 +1,7 @@
+import { documentSnapshot } from "../core/documentSnapshot";
+import { PagePlacement } from "../layout/pageLayout";
+import { attachPage } from "../layout/interactions";
+import { insertGraphic } from "../layout/commands";
 import { noteHref, linkedId } from "../core/documentLinks";
 import { createPortal } from "react-dom";
 import { TextStyle, Color } from "@tiptap/extension-text-style";
@@ -10,6 +14,7 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -22,7 +27,6 @@ import {
 } from "@tiptap/react";
 import { Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
-import { TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import TaskList from "@tiptap/extension-task-list";
@@ -90,6 +94,9 @@ function InlineFormula({
           }
         }}
       >
+        <span className="formula-grip" title="Переместить формулу">
+          <GripVertical size={13} />
+        </span>
         <button
           className="inline-formula-button"
           title="Редактировать формулу"
@@ -120,7 +127,6 @@ function GraphicObject({
   updateAttributes,
   deleteNode,
   editor,
-  getPos,
 }: NodeViewProps) {
   const drawingAction = (action: () => void) => {
     const separateHistory = () =>
@@ -136,7 +142,7 @@ function GraphicObject({
   return (
     <NodeViewWrapper className="document-object" contentEditable={false}>
       <div className="object-handle">
-        <span data-drag-handle title="Перетащить объект">
+        <span className="page-grip" title="Перетащить объект">
           <GripVertical size={15} />
         </span>
         <button
@@ -157,31 +163,6 @@ function GraphicObject({
           onCaptionChange={(caption) =>
             updateAttributes({ data: { ...b, caption: caption || undefined } })
           }
-          editor={editor}
-          onInsertBefore={(anchor) => {
-            const pos = getPos();
-            if (typeof pos !== "number") return;
-            editor.commands.command(({ tr }) => {
-              const previous = tr.doc.resolve(pos).nodeBefore;
-              if (b.drawingAnchorY === undefined) {
-                tr.setNodeMarkup(pos, undefined, {
-                  ...node.attrs,
-                  data: { ...b, drawingAnchorY: anchor },
-                });
-              }
-              if (
-                previous?.type === editor.schema.nodes.paragraph &&
-                previous.content.size === 0
-              ) {
-                tr.setSelection(TextSelection.create(tr.doc, pos - 1));
-              } else {
-                tr.insert(pos, editor.schema.nodes.paragraph.create());
-                tr.setSelection(TextSelection.create(tr.doc, pos + 1));
-              }
-              return true;
-            });
-            editor.view.focus();
-          }}
           onChange={(data) => drawingAction(() => updateAttributes({ data }))}
         />
       ) : b.type === "plot" ? (
@@ -204,7 +185,7 @@ function objectNode(kind: "math" | "drawing" | "plot") {
     group: inline ? "inline" : "block",
     inline,
     atom: true,
-    draggable: !inline,
+    draggable: false,
     addAttributes() {
       return { data: { default: null } };
     },
@@ -258,6 +239,7 @@ const DocumentEditor = forwardRef<
   EditorHandle,
   {
     content: JSONContent | string;
+    isCurrentContent: () => boolean;
     onChange: (content: JSONContent) => void;
     onLink: (id: string) => void;
     toolbarTarget: HTMLElement | null;
@@ -269,6 +251,7 @@ const DocumentEditor = forwardRef<
   (
     {
       content,
+      isCurrentContent,
       onChange,
       onLink,
       toolbarTarget,
@@ -288,10 +271,12 @@ const DocumentEditor = forwardRef<
       callbacks.current.onChange(value);
     };
     const editor = useEditor({
+      shouldRerenderOnTransaction: false,
       extensions: [
         StarterKit.configure({
           link: { openOnClick: false, protocols: ["notarium"] },
         }),
+        PagePlacement,
         TextStyle,
         Color,
         TableKit,
@@ -332,15 +317,19 @@ const DocumentEditor = forwardRef<
         },
       },
       onCreate: ({ editor }) => {
-        if (typeof content === "string") publish(editor.getJSON());
+        if (typeof content === "string")
+          publish(documentSnapshot(editor.state.doc));
       },
-      onUpdate: ({ editor }) => publish(editor.getJSON()),
+      onUpdate: ({ editor }) => publish(documentSnapshot(editor.state.doc)),
     });
-    useEffect(() => {
-      if (!editor || synced.current === content) return;
+    useLayoutEffect(() => {
+      // A scheduled React render can finish after the next keystroke. Never
+      // feed its outdated snapshot back into the live editor.
+      if (!editor || synced.current === content || !isCurrentContent()) return;
       editor.commands.setContent(content, { emitUpdate: false });
       synced.current = content;
-    }, [content, editor]);
+    }, [content, editor, isCurrentContent]);
+    useEffect(() => (editor ? attachPage(editor) : undefined), [editor]);
     const insertObject = (kind: "math" | "drawing" | "plot") => {
       if (!editor) return;
       const data = newBlock(kind);
@@ -355,6 +344,7 @@ const DocumentEditor = forwardRef<
           .run();
         return;
       }
+      if (insertGraphic(editor, data)) return;
       const { selection } = editor.state;
       const pos = selection.$from.parent.isTextblock
         ? selection.$from.after(selection.$from.depth)

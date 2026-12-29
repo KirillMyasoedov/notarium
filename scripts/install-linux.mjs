@@ -1,4 +1,11 @@
-import { copyFile, mkdir, rename, chmod, writeFile } from "node:fs/promises";
+import {
+  constants,
+  copyFile,
+  mkdir,
+  rename,
+  chmod,
+  writeFile,
+} from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
@@ -35,6 +42,17 @@ function execPath(path) {
 }
 await mkdir(appDir, { recursive: true });
 await mkdir(applications, { recursive: true });
+const guides = join(appDir, "notarium-layout.json");
+try {
+  await copyFile(
+    join(root, "src-tauri/notarium-layout.json"),
+    guides,
+    constants.COPYFILE_EXCL,
+  );
+} catch (error) {
+  if (error.code !== "EEXIST") throw error;
+}
+console.log("Настройки сетки и границ:", guides);
 await copyFile(
   join(root, "src-tauri/target/release/notarium"),
   binary + ".pending",

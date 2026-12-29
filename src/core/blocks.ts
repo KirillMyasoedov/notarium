@@ -107,14 +107,12 @@ function validBounds(bounds: CanvasBounds) {
   const { width, height } = canvasBoundsLimits;
   return (
     validPoint(bounds) &&
-    bounds.x >= 0 &&
-    bounds.y >= 0 &&
     Number.isFinite(bounds.width) &&
     bounds.width >= width.min &&
-    bounds.x + bounds.width <= width.max &&
+    bounds.width <= width.max &&
     Number.isFinite(bounds.height) &&
     bounds.height >= height.min &&
-    bounds.y + bounds.height <= height.max
+    bounds.height <= height.max
   );
 }
 function validErasure(cut: NonNullable<Shape["erasures"]>[number]) {

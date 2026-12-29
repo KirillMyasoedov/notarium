@@ -33,6 +33,11 @@ export default function PlotBlock({
   const zero = 45 + ((0 - block.min) / (block.max - block.min)) * 630;
   return (
     <div className="plot-block">
+      <div
+        className="drawing-resize-edge"
+        data-drawing-edge="right"
+        aria-hidden="true"
+      />
       <div className="block-caption">
         <span>ГРАФИК ФУНКЦИИ</span>
         <span className="hint">y = f(x)</span>

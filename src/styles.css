@@ -471,7 +471,6 @@ kbd {
   border: 1px solid #e6e9f0;
   border-radius: 9px;
   padding: 43px 54px 28px;
-  box-shadow: 0 4px 22px #24355a03;
   min-height: 750px;
 }
 .note-eyebrow {
@@ -897,7 +896,7 @@ kbd {
   opacity: var(--drawing-grid, 0);
 }
 @media screen {
-  .drawing-block:is([data-active], :hover:not(:has(.drawing-insertion-space:hover))) {
+  .drawing-block:is([data-active], :hover) {
     --drawing-controls: visible;
     --drawing-grid: 1;
     --drawing-divider: #eff0f6;
@@ -950,11 +949,6 @@ kbd {
 }
 .drawing-caption:active {
   cursor: grabbing;
-}
-.drawing-insertion-space {
-  position: absolute;
-  inset-inline: 0;
-  cursor: text;
 }
 .drawing-toolbar {
   display: flex;
@@ -2387,5 +2381,141 @@ kbd {
     position: static;
     width: 100% !important;
     height: auto !important;
+  }
+}
+
+/* Document layout and drag handles */
+.continuous-editor,
+.document-editor > div:has(> .continuous-editor),
+.plot-block {
+  position: relative;
+}
+/* Lists keep the same box before and after the first free placement. */
+.continuous-editor > :is(ul, ol) {
+  display: flow-root;
+  width: fit-content;
+  max-width: 100%;
+}
+.spatial-page > .react-renderer > .document-object {
+  margin: 0;
+}
+.spatial-page > .react-renderer > .document-object > .drawing-block {
+  width: 100% !important;
+  margin: 0 !important;
+  translate: none !important;
+}
+.spatial-page > p:has(> br:only-child) {
+  pointer-events: none;
+}
+.continuous-editor > img,
+.plot-block .block-caption,
+.page-grip,
+.formula-grip {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.plot-block .source-line {
+  flex-wrap: wrap;
+}
+.plot-block .source-line input {
+  min-width: 0;
+}
+.plot-legend {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.continuous-editor
+  > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre, .tableWrapper) {
+  position: relative;
+}
+.continuous-editor
+  > :is(
+    p,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    ul,
+    ol,
+    blockquote,
+    pre,
+    .tableWrapper
+  )::before {
+  content: "";
+  position: absolute;
+  left: -24px;
+  width: 24px;
+  height: 24px;
+  top: 0;
+}
+.text-grip {
+  position: absolute;
+  z-index: 4;
+  transform: translateX(-100%);
+  width: 24px;
+  text-align: center;
+  color: #858da9;
+  font: 16px/24px sans-serif;
+}
+.continuous-editor.moving-object,
+.continuous-editor.moving-object * {
+  cursor: grabbing !important;
+}
+.formula-grip {
+  display: none;
+  position: absolute;
+  bottom: 95%;
+  left: 0;
+  background: white;
+  z-index: 4;
+}
+.inline-object:hover .formula-grip {
+  display: flex;
+}
+.page-preview {
+  outline: 1px dashed #888cec;
+  opacity: 0.86;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.page-preview .drawing-header {
+  visibility: visible;
+}
+@media print {
+  .formula-grip,
+  .text-grip {
+    display: none;
+  }
+}
+
+.layout-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  overflow: hidden;
+}
+.layout-guides.show-grid {
+  background-image:
+    linear-gradient(to right, #5e71952b 1px, transparent 1px),
+    linear-gradient(to bottom, #5e71952b 1px, transparent 1px);
+  background-size: var(--cell-size) var(--cell-size);
+}
+.layout-bound {
+  position: absolute;
+  border: 1px solid #4566c69c;
+}
+.layout-bound.graphic {
+  border-color: #027b74c4;
+}
+.layout-bound.math {
+  border-color: #b75c06cc;
+}
+@media print {
+  .layout-guides {
+    display: none;
   }
 }
