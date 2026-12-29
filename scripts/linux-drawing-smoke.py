@@ -2,7 +2,7 @@
 """Linux drawing regression: real X11 pointer input vs captured screen pixels.
 
 Requires an X11 desktop/window manager, python3-gi, Gdk 3, python3-pil and
-libXtst. No SVG/DOM geometry API is used to locate or validate the stroke.
+libXtst/libXfixes. No SVG/DOM geometry API is used to locate or validate the stroke.
 Each run uses its own project, preferences, D-Bus session and process group.
 """
 import argparse
@@ -68,6 +68,44 @@ xt.XTestFakeButtonEvent.argtypes = [D, C.c_uint, I, U]
 xt.XTestFakeButtonEvent.restype = I
 xt.XTestFakeKeyEvent.argtypes = [D, C.c_uint, I, U]
 xt.XTestFakeKeyEvent.restype = I
+
+
+class CursorImage(C.Structure):
+    _fields_ = [
+        ('x', C.c_short), ('y', C.c_short),
+        ('width', C.c_ushort), ('height', C.c_ushort),
+        ('xhot', C.c_ushort), ('yhot', C.c_ushort),
+        ('serial', U), ('pixels', C.POINTER(U)), ('atom', U), ('name', C.c_char_p),
+    ]
+
+
+fixes = C.CDLL('libXfixes.so.3')
+fixes.XFixesGetCursorImage.argtypes = [D]
+fixes.XFixesGetCursorImage.restype = C.POINTER(CursorImage)
+
+
+def wait_for_canvas(window, start, zoom):
+    # XSync confirms that X11 moved the pointer, not that WebKit has handled
+    # pointerover. The pencil changes the toolbar hand to a canvas crosshair.
+    left, top, _, _ = geometry(window)
+    deadline = time.monotonic() + 10
+    last = None
+    while time.monotonic() < deadline:
+        ptr = fixes.XFixesGetCursorImage(display)
+        if ptr:
+            try:
+                c = ptr.contents
+                name = c.name.decode(errors='replace') if c.name else ''
+                pos = [c.x - left, c.y - top]
+                last = {'name': name, 'position': pos, 'hotspot': [c.xhot, c.yhot]}
+                # Some X11 themes supply an unnamed core-font crosshair.
+                centered = abs(2 * c.xhot - c.width) <= 2 and abs(2 * c.yhot - c.height) <= 2
+                if pos == list(start) and ('cross' in name or (not name and centered)):
+                    return last
+            finally:
+                x.XFree(ptr)
+        time.sleep(.02)
+    raise AssertionError(f'No canvas crosshair at {start}, zoom {zoom}%, last cursor: {last}')
 
 
 def atom(name):
@@ -166,14 +204,14 @@ def press_key(keysym):
     x.XSync(display, 0)
 
 
-def wait(predicate, seconds=90):
+def wait(predicate, description, seconds=90):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         result = predicate()
         if result:
             return result
         time.sleep(.2)
-    raise AssertionError('Timed out waiting for the application/window manager')
+    raise AssertionError(f'Timed out waiting for {description}')
 
 
 def purple(rgb):
@@ -222,11 +260,13 @@ def run(zoom):
     with (profile / 'application.log').open('w') as log:
         process = subprocess.Popen(['dbus-run-session', '--', str(binary)], env=env, stdout=log, stderr=log, start_new_session=True)
         try:
+            window = None
+
             def find_window():
                 assert process.poll() is None, (profile / 'application.log').read_text()
                 return next((w for w in prop(root, '_NET_CLIENT_LIST') if tuple(prop(w, '_NET_WM_PID')) not in old and b'Notarium' in prop(w, '_NET_WM_NAME')), None)
-            window = wait(find_window)
-            wait(lambda: 'mathCompletion' in json.loads(preferences.read_text()))
+            window = wait(find_window, f'Notarium window at {zoom}%')
+            wait(lambda: 'mathCompletion' in json.loads(preferences.read_text()), 'preferences to load')
             activate(window)
             time.sleep(.5)
             start_x, end_x = 520, 620
@@ -262,6 +302,7 @@ def run(zoom):
             initial_shape_count = len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes'])
             start, end = (start_x, top + 22), (end_x, top + 62)
             trace = [motion(window, *start)]
+            cursor = wait_for_canvas(window, start, zoom)
             button(1, 1)
             try:
                 for step in range(1, 21):
@@ -276,8 +317,12 @@ def run(zoom):
                     'window': geometry(window),
                     'expected': [*start, *end],
                     'physicalPointerTrace': trace,
+                    'cursorBeforePress': cursor,
                 }, indent=2))
-            wait(lambda: len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes']) > initial_shape_count)
+            wait(
+                lambda: len(json.loads(note_path.read_text())['content']['content'][0]['attrs']['data']['shapes']) > initial_shape_count,
+                f'a new saved stroke at {zoom}% (initial count {initial_shape_count}); see {profile}/failure.png',
+            )
             press_key(0xff1b)  # Escape
             time.sleep(.3)
             image = capture(window, profile / 'after.png')
@@ -298,6 +343,13 @@ def run(zoom):
             (profile / 'result.json').write_text(json.dumps(result, indent=2))
             print(json.dumps(result), flush=True)
             assert error <= 5, f'Cursor/stroke offset {error}px; artifacts: {profile}'
+        except Exception:
+            if window and process.poll() is None:
+                try:
+                    capture(window, profile / 'failure.png')
+                except Exception as error:
+                    print(f'Could not capture failure: {error}', flush=True)
+            raise
         finally:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
